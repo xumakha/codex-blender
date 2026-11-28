@@ -76,14 +76,33 @@ class CaptionTests(unittest.TestCase):
             self.assertAlmostEqual(captions.load_words(destination)[0]['start'],.16)
             self.assertAlmostEqual(captions.load_words(destination)[0]['end'],.64)
 
-    def test_ass_uses_single_word_pop_and_escapes_controls(self):
+    def test_ass_keeps_phrase_visible_and_highlights_only_current_word(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'captions.ass'
             events = captions.word_events('Xin chào! {test}',1,3)
             captions.write_ass(path,events,720,1280,'Arial')
             result = path.read_text(encoding='utf-8')
             lines = [line for line in result.splitlines() if line.startswith('Dialogue:')]
-            self.assertEqual(len(lines),3)
-            self.assertNotIn('Xin chào!',result)
-            self.assertIn('\\fscy112',result)
+            base=[line for line in lines if line.startswith('Dialogue: 1,')]
+            boxes=[line for line in lines if line.startswith('Dialogue: 0,')]
+            active=[line for line in lines if line.startswith('Dialogue: 2,')]
+            self.assertEqual(len(base),3);self.assertEqual(len(boxes),3);self.assertEqual(len(active),3)
+            self.assertEqual(base[0].split(',')[1:3],base[1].split(',')[1:3])
+            self.assertNotEqual(active[0].split(',')[1:3],active[1].split(',')[1:3])
+            self.assertIn('\\p1',result);self.assertIn('\\1c&H288AF5&',result)
+            self.assertNotIn('\\t(',result)
             self.assertIn('｛test｝',result)
+
+    def test_phrase_groups_are_short_and_break_at_pauses_and_cues(self):
+        events=[{'text':f'w{i}','start':i*.2,'end':(i+1)*.2,'cue':0} for i in range(9)]
+        groups=captions.caption_groups(events,len,1000)
+        self.assertEqual([len(g) for g in groups],[4,4,1])
+        events[2]['cue']=1
+        self.assertEqual(len(captions.caption_groups(events[:3],len,1000)),2)
+        events[2]['cue']=0;events[2]['start']=2;events[2]['end']=2.2
+        self.assertEqual(len(captions.caption_groups(events[:3],len,1000)),2)
+
+    def test_phrase_width_and_long_words_stay_inside_safe_area(self):
+        events=captions.word_events('a veryverylongword next',0,3)
+        groups=captions.caption_groups(events,len,8)
+        self.assertEqual([len(g) for g in groups],[1,1,1])

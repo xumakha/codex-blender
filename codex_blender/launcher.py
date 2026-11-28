@@ -28,16 +28,35 @@ def ready(revision=None):
 
 
 def stop_stale_server():
-    """Restart only this workspace's managed idle server; never kill a port owner."""
+    """Restart only verified Studio processes belonging to this workspace."""
     for path in (DATA/'projects').glob('*/project.json'):
         project = json.loads(path.read_text(encoding='utf-8'))
         if project.get('state') in {'planning','preparing_audio','exporting'}:
             raise RuntimeError('Studio có bản cập nhật. Chờ tác vụ đang xử lý hoàn tất rồi chạy lại start-studio.cmd.')
     try:
-        process = psutil.Process(int((DATA/'server.pid').read_text(encoding='ascii')))
+        # Windows venv launchers spawn a child Python that owns the socket.
+        # A failed retry may also have replaced server.pid with an exited PID.
+        owners = {c.pid for c in psutil.net_connections(kind='tcp')
+                  if c.status == psutil.CONN_LISTEN and c.laddr.ip == '127.0.0.1'
+                  and c.laddr.port == 8765 and c.pid is not None}
+        if len(owners) > 1:
+            raise RuntimeError('Multiple processes are listening on the Studio port.')
+        process = psutil.Process(next(iter(owners)) if owners else
+                                 int((DATA/'server.pid').read_text(encoding='ascii')))
         args = process.cmdline()
         if Path(process.cwd()).resolve()!=ROOT.resolve() or 'codex_blender.cli' not in args or 'studio' not in args:
             raise RuntimeError('Không xác minh được server cũ của workspace. Đóng server Studio cũ rồi chạy lại start-studio.cmd.')
+        children = process.children(recursive=True)
+        # Verify every child before terminating anything.
+        for child in children:
+            if (Path(child.cwd()).resolve() != ROOT.resolve()
+                    or 'codex_blender.cli' not in child.cmdline()
+                    or 'studio' not in child.cmdline()):
+                raise RuntimeError('Studio has an unrecognized child process; close it manually.')
+        for child in reversed(children):
+            child.terminate()
+        for child in children:
+            child.wait(timeout=10)
         process.terminate()
         process.wait(timeout=10)
     except psutil.NoSuchProcess:

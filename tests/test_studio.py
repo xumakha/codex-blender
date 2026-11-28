@@ -131,7 +131,8 @@ class StudioTests(unittest.TestCase):
                 from codex_blender.asset_preparation import AssetPreparation
                 value=AssetPreparation(requirements=[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','reason':'Matching blue box','objects':[{'name':'box','kind':'model','asset':'box.glb','location':[0,0,0]}]}])
             elif output.name.startswith('screenplay-'):
-                value=VideoPlan(title='Box',duration=12,style='Library',shots=[{'title':'Rotate','start':0,'end':12,'setting':'Studio','actions':['Rotate the box'],'elements':[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','appearance':'Blue box','construction':'asset','requirement_id':'box','asset_paths':['box.glb']}]}])
+                from codex_blender.director import ScreenplayPlan
+                value=ScreenplayPlan(title='Box',duration=12,style='Library',shots=[{'title':'Rotate','start':0,'end':12,'setting':'Studio','actions':['Rotate the box'],'elements':[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','appearance':'Blue box','construction':'asset','requirement_id':'box'}]}])
             else:
                 value=ShotDesign(ground=False,objects=[{'name':'box','kind':'model','asset':'box.glb','keyframes':[{'time':12,'rotation':[0,0,90]}]}],bindings=[{'action_index':0,'objects':['box'],'elements':['box'],'start':0,'end':12}],element_bindings=[{'element_id':'box','objects':['box']}])
             output.write_text(value.model_dump_json(),encoding='utf-8')
@@ -213,8 +214,9 @@ class StudioTests(unittest.TestCase):
         draft=studio.Draft(scene=scene,duration=10,voice_mode='upload',voice_file='voice.wav',music='music.wav',voice_volume=.8,music_volume=.15)
         result=studio.scene_for_render(draft)
         self.assertEqual(result.objects[0].keyframes[0].time,10)
-        self.assertIsNone(result.voice_audio)
-        self.assertEqual(result.audio_mode,'music_only')
+        self.assertEqual(result.voice_audio,'voice.wav')
+        self.assertEqual(result.audio_mode,'full')
+        self.assertFalse(result.speech_enabled)
         self.assertEqual(result.music,'music.wav')
         self.assertEqual(result.music_volume,.15)
 

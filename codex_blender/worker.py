@@ -64,10 +64,12 @@ def main():
             if missing:
                 raise RuntimeError(f"Blender did not render {len(missing)} required frames")
             update(state="encoding")
+            checkpoint(path)
             spec = json.loads((path / "scene.json").read_text(encoding="utf-8"))
             encode_video(path, spec, root)
             if not (path / "video.mp4").is_file() or (path / "video.mp4").stat().st_size == 0:
                 raise RuntimeError("Video encoding produced no output")
+        checkpoint(path)
         update(state="completed")
         print("Render completed successfully", flush=True)
     except Exception as exc:

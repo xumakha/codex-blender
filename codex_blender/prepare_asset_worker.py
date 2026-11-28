@@ -8,6 +8,7 @@ import bpy
 from mathutils import Vector,Matrix
 import render_scene as R
 from rigging import build_rigs
+from component_reuse import primitive_key, reuse_prototype
 
 def main(options):
     root=Path(options['root']);folder=Path(options['folder']);folder.mkdir(parents=True,exist_ok=True)
@@ -23,8 +24,21 @@ def main(options):
     for index,data in enumerate(design['objects']):
         prototype=dict(data);prototype['keyframes']=[]
         if data['kind']=='empty':prototypes.append(prototype);continue
+        # Existing models already support transforms, extraction and material overrides.
+        # Keep their path instead of baking an identical copy into every assembly.
+        if data['kind']=='model':
+            prototypes.append(prototype)
+            component_paths.append(data['asset'])
+            continue
         obj=authored[data['name']];parent=obj.parent;local=obj.matrix_basis.copy()
-        output=folder/f'part-{index:03d}.glb';partial=folder/f'part-{index:03d}.partial.glb'
+        key=primitive_key(data)
+        output=(root/'generated'/'shared-geometry'/f'{key}.glb') if key else folder/f'part-{index:03d}.glb'
+        output.parent.mkdir(parents=True,exist_ok=True)
+        if key and output.is_file():
+            relative=output.relative_to(root).as_posix()
+            prototypes.append(reuse_prototype(data,relative));component_paths.append(relative)
+            continue
+        partial=output.with_suffix('.partial.glb')
         try:
             obj.parent=None;obj.matrix_world=Matrix.Identity(4)
             bpy.context.view_layer.update();bpy.ops.object.select_all(action='DESELECT')
@@ -43,8 +57,15 @@ def main(options):
               'dimensions':[b-a for a,b in zip(lower,upper)],'local_bounds':[lower,upper],
               'component_of':(folder/'assembly.glb').relative_to(root).as_posix(),
               'reference_assets':design['reference_assets'],'preview':(folder/'preview.png').relative_to(root).as_posix()}
+        if key:
+            meta.update(name='Shared '+data['kind'],
+                        description='Reusable unit geometry; set color, scale and material per instance.',
+                        tags=['shared-geometry',data['kind']],category='Core')
+            meta.pop('component_of',None)
         output.with_suffix('.asset.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
-        prototype.update(kind='model',asset=relative,asset_nodes=[],asset_pivot=[0,0,0],recolor=None,transmission=0,bevel=0)
+        prototype=reuse_prototype(data,relative) if key else prototype
+        if not key:
+            prototype.update(kind='model',asset=relative,asset_nodes=[],asset_pivot=[0,0,0],recolor=None,transmission=0,bevel=0)
         prototypes.append(prototype)
     # Rebuild the full assembly with repetitions after exporting each reusable template once.
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -66,7 +87,7 @@ def main(options):
         'source':'blender','tags':['auto-prepared','assembly',options['requirement']],
         'preview':(folder/'preview.png').relative_to(root).as_posix(),'reference_assets':design['reference_assets'],
         'assembly_recipe':(folder/'assembly.json').relative_to(root).as_posix(),'rigged':bool(design['rigs']),
-        'component_assets':component_paths},ensure_ascii=False,indent=2),encoding='utf-8')
+        'component_assets':list(dict.fromkeys(component_paths))},ensure_ascii=False,indent=2),encoding='utf-8')
     meshes=[o for o in bpy.context.scene.objects if o.type=='MESH']
     points=[o.matrix_world@Vector(c) for o in meshes for c in o.bound_box]
     lo=Vector([min(p[i] for p in points) for i in range(3)]);hi=Vector([max(p[i] for p in points) for i in range(3)])

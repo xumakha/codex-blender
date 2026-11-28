@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const source=await readFile(new URL('../codex_blender/web/pipeline-progress.js',import.meta.url),'utf8');
+const {pipelineProgress,renderPipeline}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const project={state:'planning',progress_stage:'assets',progress:{inventory:{completed:1,total:1},assets:{completed:3,total:8,state:'running'}}};
+assert.equal(pipelineProgress(project).active.percent,37);
+assert.equal(pipelineProgress(project).active.completed,3);
+assert.equal(pipelineProgress({...project,state:'paused'}).active.percent,37);
+assert.equal(pipelineProgress({...project,job:{state:'completed',frames_rendered:100,frames_total:100}}).active.id,'assets');
+const render={state:'ready',job:{state:'rendering',frames_rendered:25,frames_total:100}};
+assert.equal(pipelineProgress(render).active.percent,25);
+assert.equal(pipelineProgress({...render,job:{...render.job,state:'encoding',frames_rendered:100}}).active.percent,0);
+assert.equal(pipelineProgress({...render,job:{...render.job,state:'completed',frames_rendered:100}}).active.percent,100);
+const html=renderPipeline(project,s=>s);
+assert.equal((html.match(/role="progressbar"/g)||[]).length,7);
+assert.ok(html.includes('3/8'));
+assert.equal(pipelineProgress({}).active,undefined);
+console.log('10 pipeline progress checks passed');

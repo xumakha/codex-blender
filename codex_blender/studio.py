@@ -16,6 +16,8 @@ from .planning import signature, object_names, prompt_contract
 from .config import ROOT, DATA, OUTPUTS, assets_dir, asset_path, validate_assets, blender_command
 from .jobs import write_json, submit, status, job_path, retry, control
 from .library import catalog
+from .process_control import checkpoint, ProcessPaused
+from .progress import update as progress
 
 POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio")
 LOCK = threading.RLock()
@@ -29,9 +31,9 @@ class Draft(Model):
     references: list[str] = Field(default_factory=list, max_length=4)
     selected_assets: list[str] = Field(default_factory=list, max_length=40)
     duration: float = Field(default=5, ge=.1, le=MAX_DURATION)
-    fps: int = Field(default=24, ge=1, le=60)
-    width: int = Field(default=540, ge=64, le=3840, multiple_of=2)
-    height: int = Field(default=960, ge=64, le=3840, multiple_of=2)
+    fps: int = Field(default=30, ge=1, le=60)
+    width: int = Field(default=1080, ge=64, le=3840, multiple_of=2)
+    height: int = Field(default=1920, ge=64, le=3840, multiple_of=2)
     samples: int = Field(default=16, ge=1, le=256)
     voice_mode: str = Field(default="auto", pattern="^(auto|none|upload|tts)$")
     voice_id: str = "vi-VN-NamMinhNeural"
@@ -125,7 +127,7 @@ def projects():
 
 
 def ensure_idle(project):
-    if project["state"] in {"planning", "preparing_audio", "exporting"} or project.get("job", {}).get("state") in {"queued", "rendering", "encoding", "pausing", "paused"}:
+    if project["state"] in {"planning", "preparing_audio", "exporting", "paused"} or project.get("job", {}).get("state") in {"queued", "rendering", "encoding", "pausing", "paused"}:
         raise ValueError("Dự án đang xử lý. Hãy chờ tác vụ hiện tại hoàn tất.")
 
 
@@ -158,7 +160,8 @@ def planner_mcp_overrides():
     home = Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))
     config = home / "config.toml"
     values = tomllib.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
-    args = ["--ignore-user-config"]
+    args = ["--ignore-user-config", "-c", "features.apps=false", "-c", "features.plugins=false",
+            "-c", "features.unbounded_connection_retries=false"]
     for key in ("model", "model_reasoning_effort"):
         if key in values:
             args += ["-c", key+"="+json.dumps(values[key])]
@@ -169,31 +172,69 @@ def plan_scene(pid, draft, root, auto_render=False, render_mode="video"):
     from .director import plan_project
     try:
         plan_project(pid, draft, root, auto_render, render_mode)
+    except ProcessPaused:
+        pass
     except Exception as exc:
-        save_project(pid, state="error", error=str(exc), planning_detail=None)
+        save_project(pid, state="error", pause_requested=False,error=str(exc), planning_detail=None)
 
 
-def start_plan(pid, auto_render=False, render_mode="video"):
+def start_plan(pid, auto_render=False, render_mode="video", asset_root=None):
     with LOCK:
         project = read_project(pid)
         ensure_idle(project)
         draft = Draft.model_validate(project["draft"])
         if not (draft.prompt.strip() or draft.script.strip()):
             raise ValueError("Nhập prompt mô tả video trước khi tạo")
-        save_project(pid, state="planning", error=None)
-        POOL.submit(plan_scene, pid, draft, assets_dir(), auto_render, render_mode)
+        root = Path(asset_root) if asset_root else assets_dir()
+        if project['state'] not in {'error','paused'}:
+            save_project(pid,progress={},progress_stage=None)
+        save_project(pid, state="planning", error=None, pause_requested=False, interrupted_stage=None, resume_options={
+            'auto_render':auto_render,'render_mode':render_mode,'asset_root':str(root)})
+        POOL.submit(plan_scene, pid, draft, root, auto_render, render_mode)
     return read_project(pid)
+
+
+def resume_process(pid):
+    project = read_project(pid)
+    workflow_paused=project['state']=='paused' or (project['state']=='error' and project.get('pause_requested'))
+    if workflow_paused:
+        save_project(pid,state='error',pause_requested=False)
+        project=read_project(pid)
+    if project.get('kind') == 'asset-generation':
+        from .assetgen import resume
+        return resume(pid)
+    if not workflow_paused and project.get('job',{}).get('state') == 'failed':
+        return retry_render(pid)
+    if not workflow_paused and project.get('job',{}).get('state') in {'paused','pausing'}:
+        return control_render(pid,'resume')
+    ensure_idle(project)
+    if project['state'] != 'error':
+        raise ValueError('Tác vụ này không có tiến trình bị dừng.')
+    options = project.get('resume_options',{})
+    if project.get('interrupted_stage') == 'exporting' and project.get('resume_export'):
+        export=project['resume_export']
+        save_project(pid,state='exporting',error=None)
+        POOL.submit(run_export,pid,Path(export['options']),Path(export['path']),export['name'],export['description'],export['tags'])
+        return read_project(pid)
+    if project.get('interrupted_stage') == 'preparing_audio':
+        return render_project(pid,options.get('render_mode','video'))
+    return start_plan(pid,options.get('auto_render',True),options.get('render_mode','video'),options.get('asset_root'))
 
 
 def scene_for_render(draft):
     if not draft.scene:
         raise ValueError("Hãy tạo cảnh bằng AI hoặc nạp cảnh mẫu trước")
     scene = draft.scene.model_copy(deep=True)
-    from .sounddesign import background_only
+    scene.audio_mode='full'
+    scene.speech_enabled=draft.voice_mode=='auto'
+    scene.voice_audio=draft.voice_file if draft.voice_mode=='upload' else None
+    scene.voice_volume=draft.voice_volume;scene.duck_music=draft.duck_music
     if scene.shots:
         # The compiled screenplay owns its timing, composition and audio.
         scene.samples = draft.samples
-        return background_only(scene, draft.music, draft.music_volume)
+        if draft.music:scene.music=draft.music
+        scene.music_volume=draft.music_volume
+        return scene
     factor = draft.duration / scene.duration
     for obj in scene.objects:
         for key in obj.keyframes:
@@ -208,7 +249,7 @@ def scene_for_render(draft):
     scene.audio, scene.music, scene.music_volume = None, draft.music, draft.music_volume
     scene.voice_volume, scene.duck_music = draft.voice_volume, draft.duck_music
     scene.subtitles, scene.font = draft.subtitles, draft.font or scene.font
-    return background_only(SceneSpec.model_validate(scene.model_dump()), draft.music, draft.music_volume)
+    return SceneSpec.model_validate(scene.model_dump())
 
 
 def render_project(pid, mode):
@@ -224,7 +265,7 @@ def render_project(pid, mode):
         scene = scene_for_render(draft)
         root = assets_dir()
         check_scene_assets(scene,root,preparation)
-        timed_voice = scene.audio_mode != 'music_only' and any(shot.narration for shot in scene.shots)
+        timed_voice = scene.audio_mode != 'music_only' and scene.speech_enabled and any(shot.narration for shot in scene.shots)
         sound_design = scene.effects or scene.music_cues or scene.music_style != 'none'
         if mode == "video" and (timed_voice or sound_design or draft.voice_mode == "tts"):
             if not timed_voice and not sound_design and not draft.narration.strip():
@@ -241,28 +282,42 @@ def prepare_and_render(pid, draft, scene, root, mode):
     import asyncio
     from .audio import synthesize, synthesize_cues
     try:
+        checkpoint(pid)
+        progress(pid,'audio',0,1,'Đang chuẩn bị nhạc và âm thanh')
         from .sounddesign import prepare_sound
         prepare_sound(scene, root)
+        checkpoint(pid)
         if scene.audio_mode == 'music_only':
             pass
-        elif scene.shots:
-            asyncio.run(synthesize_cues(scene, root))
+        elif scene.shots and scene.speech_enabled:
+            asyncio.run(synthesize_cues(scene, root,on_progress=lambda done,total:progress(pid,'audio',done,max(1,total),'Đang tạo lời đọc theo cảnh')))
         elif draft.voice_mode == 'tts':
             folder = root / "voices"
             folder.mkdir(exist_ok=True)
             path = folder / f"tts-{uuid.uuid4().hex}.mp3"
             asyncio.run(synthesize(draft.narration, draft.voice_id, draft.rate, path, word_timing=bool(scene.subtitles)))
             scene.voice_audio = path.relative_to(root).as_posix()
+        checkpoint(pid)
         job = submit(scene, mode, root)
+        progress(pid,'audio',1,1)
         latest = read_project(pid)
         save_project(pid, current_job=job["id"], jobs=latest["jobs"]+[job["id"]], state="ready", error=None)
+    except ProcessPaused:
+        pass
     except Exception as exc:
-        save_project(pid, state="error", error="Chưa tạo được âm thanh đúng timeline: "+str(exc))
+        save_project(pid, state="error", pause_requested=False,error="Chưa tạo được âm thanh đúng timeline: "+str(exc))
 
 
 def control_render(pid, action):
     with LOCK:
         project = read_project(pid)
+        if project['state']=='paused' and action=='resume':
+            return resume_process(pid)
+        if project['state'] in {'planning','preparing_audio','exporting'}:
+            if action!='pause':
+                raise ValueError('Chờ hoàn tất bước hiện tại để tạm dừng.')
+            save_project(pid,pause_requested=True)
+            return read_project(pid)
         if project["state"] in {"planning", "preparing_audio", "exporting"} or not project.get("current_job"):
             raise ValueError("Dự án chưa có tác vụ render có thể điều khiển")
         control(project["current_job"], action)
@@ -301,13 +356,15 @@ def export_asset(pid, job_id, name, names, description, tags):
     path.parent.mkdir(parents=True, exist_ok=True)
     options = project_path(pid) / f"export-{uuid.uuid4().hex}.json"
     write_json(options, {"blend": info["artifacts"]["scene.blend"], "output": str(path), "names": names})
-    save_project(pid, state="exporting", error=None)
+    save_project(pid, state="exporting", error=None,resume_export={
+        'options':str(options),'path':str(path),'name':name,'description':description,'tags':tags})
     POOL.submit(run_export, pid, options, path, name, description, tags)
     return {"state": "exporting"}
 
 
 def run_export(pid, options, path, name, description, tags):
     try:
+        checkpoint(pid)
         env = os.environ.copy()
         runtime = project_path(pid) / "blender-user"
         runtime.mkdir(exist_ok=True)
@@ -319,6 +376,10 @@ def run_export(pid, options, path, name, description, tags):
             raise RuntimeError("Blender không tạo được GLB")
         write_json(path.with_suffix(".asset.json"), {"name": name, "description": description, "tags": tags,
                    "source": "blender", "preview": path.with_suffix(".png").relative_to(path.parent.parent).as_posix()})
-        save_project(pid, state="ready", error=None, last_saved_asset=str(path))
+        from .asset_manager import AssetManager
+        AssetManager(path.parent.parent).sync_existing()
+        save_project(pid, state="ready", error=None, pause_requested=False,last_saved_asset=str(path))
+    except ProcessPaused:
+        pass
     except Exception as exc:
-        save_project(pid, state="error", error="Không lưu được asset: "+str(exc))
+        save_project(pid, state="error", pause_requested=False,error="Không lưu được asset: "+str(exc))

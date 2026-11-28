@@ -42,6 +42,47 @@ class AssetGenerationTests(unittest.TestCase):
         blocked=self.client.post('/api/asset-generations',json={'name':'Second','references':['reference.png']})
         self.assertEqual(blocked.status_code,400)
 
+    def test_resume_preserves_completed_items_and_original_inputs(self):
+        job,args=self.start(mode='multiple')
+        items=[{'id':'done','name':'Done','prompt':'done','state':'completed','result':{'path':'done.glb'}},
+               {'id':'next','name':'Next','prompt':'next','state':'failed','error':'quota','result':None}]
+        studio.save_project(job['id'],state='error',asset_items=items)
+        with patch.object(studio.POOL,'submit') as pool:
+            response=self.client.post(f"/api/asset-generations/{job['id']}/resume",json={})
+        self.assertEqual(response.status_code,202,response.text)
+        self.assertEqual(response.json()['items'],items)
+        self.assertEqual(pool.call_args.args[2].references,['reference.png'])
+        self.assertEqual(self.client.post(f"/api/asset-generations/{job['id']}/resume",json={}).status_code,400)
+
+    def test_batch_resume_skips_inventory_and_completed_assets(self):
+        job,args=self.start(mode='multiple')
+        items=[{'id':'done','name':'Done','prompt':'done','state':'completed','result':{'path':'done.glb'}},
+               {'id':'next','name':'Next','prompt':'next','state':'failed','error':'quota','result':None}]
+        studio.save_project(job['id'],state='error',asset_items=items)
+        with patch.object(assetgen,'call_planner') as planner, patch.object(assetgen,'build_one',return_value={'path':'next.glb'}) as build:
+            assetgen.run(*args[1:])
+        planner.assert_not_called()
+        build.assert_called_once()
+        saved=studio.read_project(job['id'])['asset_items']
+        self.assertEqual(saved[0],items[0])
+        self.assertTrue(all(i['state']=='completed' for i in saved))
+
+    def test_process_history_survives_app_restart(self):
+        job,args=self.start(mode='multiple')
+        items=[{'id':'done','name':'Done','prompt':'done','state':'completed','result':{'path':'done.glb'}},
+               {'id':'next','name':'Next','prompt':'next','state':'running','result':None}]
+        studio.save_project(job['id'],asset_items=items)
+        with TestClient(app,headers={'X-Studio-Request':'1'}) as reopened:
+            history=reopened.get('/api/processes').json()
+            self.assertEqual(history[0]['id'],job['id'])
+            self.assertEqual(history[0]['items_completed'],1)
+            self.assertTrue(history[0]['can_resume'])
+            with patch.object(studio.POOL,'submit') as pool:
+                response=reopened.post(f"/api/processes/{job['id']}/resume",json={})
+            self.assertEqual(response.status_code,202,response.text)
+            pool.assert_called_once()
+            self.assertEqual(studio.read_project(job['id'])['asset_items'],items)
+
     def test_invalid_input_and_paths_are_rejected(self):
         for body in [{'name':'No image','references':[]},{'name':'Escape','references':['../other.png']},
                      {'name':'Too many','references':['reference.png']*5},{'name':' ','references':['reference.png']}]:

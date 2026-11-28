@@ -58,7 +58,7 @@ class PauseTests(unittest.TestCase):
             path = root / ('b' * 32)
             path.mkdir()
             with patch.object(jobs, 'OUTPUTS', root):
-                for state in ('encoding', 'completed', 'failed'):
+                for state in ('completed', 'failed'):
                     jobs.write_json(path / 'status.json', {'state': state})
                     with self.assertRaises(ValueError):
                         jobs.control(path.name, 'pause')
@@ -82,3 +82,13 @@ class PauseTests(unittest.TestCase):
             import psutil
             with patch.object(jobs, 'OUTPUTS', root), patch('psutil.Process', side_effect=psutil.NoSuchProcess(123)):
                 self.assertEqual(jobs.status(path.name)['state'], 'failed')
+
+    def test_encoding_can_wait_at_checkpoint_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);path=root/('d'*32);path.mkdir()
+            jobs.write_json(path/'status.json',{'state':'encoding'})
+            with patch.object(jobs,'OUTPUTS',root):
+                self.assertEqual(jobs.control(path.name,'pause')['state'],'pausing')
+                (path/'.paused').touch()
+                self.assertEqual(jobs.status(path.name)['state'],'paused')
+                self.assertEqual(jobs.control(path.name,'resume')['state'],'encoding')

@@ -1,6 +1,7 @@
 import {initAssetGenerator} from './assetgen.js';
 import {api} from './api.js';
 import {renderETA} from './render-eta.js';
+import {pipelineProgress,renderPipeline} from './pipeline-progress.js';
 import {createPreferences} from './preferences.js';
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -71,7 +72,7 @@ async function newProject(template){
   S.projects=await api('/api/projects');setForm(preferences.restore(project));showPage('studio');showTab('script');
   toast(template?'Đã nạp cảnh mẫu. Bạn có thể render ngay.':'Đã tạo dự án mới');
 }
-function busy(){ const p=S.project;return p&&(['planning','preparing_audio','exporting'].includes(p.state)||['queued','rendering','encoding','pausing','paused'].includes(p.job?.state)); }
+function busy(){ const p=S.project;return p&&(['planning','preparing_audio','exporting','paused'].includes(p.state)||['queued','rendering','encoding','pausing','paused'].includes(p.job?.state)); }
 function renderRecent(){ $('recent-projects').innerHTML=S.projects.slice(0,8).map(p=>`<button data-project="${p.id}" class="${p.id===S.project?.id?'active':''}" title="${esc(p.title)}">${esc(p.title)}</button>`).join('')||'<p class="helper" style="padding:0 14px">Chưa có dự án</p>'; }
 function showTab(tab){ S.tab=tab;for(const node of document.querySelectorAll('[data-tab]')){const on=node.dataset.tab===tab;node.classList.toggle('active',on);node.setAttribute('aria-selected',on);}for(const t of ['script','audio','output'])$(`tab-${t}`).hidden=t!==tab; }
 function showPage(page){
@@ -101,7 +102,9 @@ function populateAssetSelects(){
   setSelect('existing-reference',S.assets.filter(a=>a.kind==='image'&&!a.internal),'Chọn ảnh trong thư viện…');
 }
 function updateAudio(){
-  $('duck-music').checked=false;$('duck-music').closest('label').hidden=true;
+  $('muted-voice-controls').hidden=false;
+  $('background-only-note').hidden=true;
+  $('duck-music').closest('label').hidden=false;
   $('voice-upload').hidden=S.voiceMode!=='upload';$('voice-tts').hidden=S.voiceMode!=='tts';
   $('voice-options').hidden=!['auto','tts'].includes(S.voiceMode);
   const voice=S.voices.find(v=>v.id===$('voice-id').value);
@@ -145,34 +148,37 @@ function updateProjectStatus(){
   $('screenplay-warnings').textContent=warnings.length?'Lưu ý khi tạo video: '+warnings.join(' '):'';
   if($('storyboard').dataset.content!==storyboard){$('storyboard').innerHTML=`<h2>Phân cảnh theo prompt</h2>${storyboard}`;$('storyboard').dataset.content=storyboard;}
   const job=p.job;
+  $('resume-generation').hidden=isBusy||p.state!=='error'||job?.state==='failed';
   $('retry-actions').hidden=isBusy||job?.state!=='failed';
   $('retry-render').disabled=!!isBusy;
   if(job)$('render-log').href=jobURL(job.id,'render.log');
-  const working=['planning','preparing_audio','exporting'].includes(p.state)?p.state:job?.state;
+  const working=p.state==='paused'?'paused':p.pause_requested?'pausing':['planning','preparing_audio','exporting'].includes(p.state)?p.state:job?.state;
   const labels={planning:'Codex đang lên cảnh',preparing_audio:'Đang tạo giọng đọc',exporting:'Đang lưu asset Blender',queued:'Đang chờ render',rendering:'Blender đang render',encoding:'Đang ghép âm thanh & xuất MP4',completed:job?.mode==='video'?'Video đã hoàn tất':'Preview đã sẵn sàng',failed:'Render chưa hoàn tất'};
-  $('status-card').hidden=!working||working==='idle'||working==='ready'||working==='error';
-  Object.assign(labels,{pausing:'Đang chờ tạm dừng',paused:'Đã tạm dừng render'});
-  $('status-title').textContent=labels[working]||'';
+  $('status-card').hidden=(!working||working==='idle'||working==='ready'||working==='error')&&!Object.keys(p.progress||{}).length;
+  Object.assign(labels,{pausing:'Đang chờ tạm dừng',paused:'Đã tạm dừng tác vụ'});
+  $('status-title').textContent=labels[working]||(p.state==='error'?'Tác vụ đã dừng':'Tiến trình đã lưu');
   $('status-card').classList.toggle('done',working==='completed');
   $('status-card').classList.toggle('paused',['pausing','paused','failed'].includes(working));
-  const determinate=['rendering','pausing','paused','encoding','failed','completed'].includes(working)&&job?.mode==='video';
-  const percent=working==='completed'?100:Math.min(100,Math.max(0,Math.floor((job?.frames_rendered||0)/Math.max(1,job?.frames_total||1)*100)));
+  const stageProgress=pipelineProgress(p).active;
+  $('pipeline-progress').innerHTML=renderPipeline(p,esc);
+  const determinate=!!stageProgress;
+  const percent=stageProgress?.percent||0;
   $('progress-track').classList.toggle('indeterminate',!determinate&&working!=='completed'&&working!=='failed');
   if(['pausing','paused'].includes(working))$('progress-track').classList.remove('indeterminate');
   $('progress-bar').style.width=`${determinate||working==='completed'?percent:0}%`;
   if(determinate||working==='completed')$('progress-track').setAttribute('aria-valuenow',percent);
   else $('progress-track').removeAttribute('aria-valuenow');
-  $('progress-count').textContent=determinate?`${percent}% · ${job.frames_rendered} / ${job.frames_total} khung hình`:working==='completed'?'100%':'';
+  $('progress-count').textContent=stageProgress?`${stageProgress.label}: ${percent}% · ${stageProgress.completed}/${stageProgress.total} ${stageProgress.unit}`:'';
   const eta=renderETA(job,working);
   $('progress-eta').hidden=!eta;
   $('progress-eta').textContent=eta;
   $('progress-eta').title='Ước tính theo tốc độ các khung hình gần đây, không tính thời gian tạm dừng. Bước ghép âm thanh và xuất MP4 có thể cần thêm thời gian.';
-  $('pause-render').hidden=!['queued','rendering','pausing','paused'].includes(working);
-  $('pause-render').disabled=!!S.controlPending;
-  $('pause-render').textContent=['pausing','paused'].includes(working)?'Tiếp tục':'Tạm dừng';
+  $('pause-render').hidden=!['planning','preparing_audio','exporting','queued','rendering','encoding','pausing','paused'].includes(working);
+  $('pause-render').disabled=!!S.controlPending||working==='pausing';
+  $('pause-render').textContent=working==='paused'?'Tiếp tục':working==='pausing'?'Đang chờ tạm dừng…':'Tạm dừng toàn bộ';
   const descriptions={planning:'Đang đọc kịch bản, ảnh tham khảo và chọn tài nguyên phù hợp.',preparing_audio:'Dịch vụ giọng đọc online đang xử lý phần thuyết minh.',exporting:'Tạo GLB và ảnh thumbnail trong thư viện cố định.',rendering:'Bạn có thể chuyển sang thư viện; render tiếp tục chạy trên máy.',queued:'Tác vụ chạy nền. Tiến độ sẽ tự cập nhật.',encoding:'Ghép voice, nhạc nền và phụ đề theo cấu hình đã chọn.',completed:'Kết quả được lưu trên máy và có thể tải về bên dưới.'};
-  Object.assign(descriptions,{pausing:'Blender sẽ tạm dừng sau khi hoàn tất khung hình đang xử lý.',paused:'Các khung hình đã render được giữ lại. Bấm Tiếp tục để dựng tiếp.'});
-  $('status-detail').textContent=(p.state==='planning'?p.planning_detail:null)||descriptions[working]||'';
+  Object.assign(descriptions,{pausing:'Đang lưu bước hiện tại trước khi dừng. Yêu cầu AI đã gửi vẫn có thể dùng token; tool sẽ không bắt đầu bước tiếp theo.',paused:'Tiến độ đã lưu. Bạn có thể đổi AI trong cấu hình Codex CLI rồi bấm Tiếp tục. Các bước đã xong được giữ lại.'});
+  $('status-detail').textContent=(!p.pause_requested&&p.state==='planning'?p.planning_detail:null)||descriptions[working]||'';
   const error=p.error||job?.error;$('project-error').hidden=!error;$('project-error').textContent=error||'';
   const hasVideo=p.scene_current!==false&&job?.state==='completed'&&job?.artifacts?.['video.mp4'];
   const hasPreview=p.scene_current!==false&&job?.artifacts?.['preview.png'];
@@ -231,6 +237,9 @@ async function addReference(path){
   refs.push(path);markDirty();renderReferences();
 }
 async function loadHistory(){
+  const processes=await api('/api/processes');
+  const labels={error:'Đã dừng',failed:'Đã dừng',paused:'Tạm dừng',ready:'Đã lưu',completed:'Hoàn tất',planning:'Đang tạo',preparing_audio:'Đang tạo âm thanh',exporting:'Đang xuất'};
+  $('process-grid').innerHTML=processes.map(p=>`<article class="settings-card"><h3>${esc(p.title)}</h3><p>${p.kind==='asset-generation'?'Asset':'Video'} · ${esc(labels[p.state]||p.state)} · ${esc(new Date(p.updated).toLocaleString('vi-VN'))}</p><p>${p.items_total?`Đã lưu ${p.items_completed}/${p.items_total} asset`:p.frames_total?`Đã render ${p.frames_rendered}/${p.frames_total} khung hình`:esc(p.stage)}</p>${p.error?`<p class="error-box">${esc(p.error)}</p>`:''}<div class="result-actions">${p.can_resume?`<button class="button primary small" data-resume-process="${p.id}">Tiếp tục</button>`:''}<button class="text-button" data-open-process="${p.id}" data-process-kind="${p.kind}">Mở tác vụ</button></div></article>`).join('')||'<p>Chưa có tiến trình đã lưu.</p>';
   const jobs=await api('/api/jobs');
   $('history-grid').innerHTML=jobs.map(j=>`<article class="asset-card"><div class="asset-visual">${j.artifacts['preview.png']?`<img src="${jobURL(j.id,'preview.png')}" alt="${esc(j.title)}" loading="lazy">`:icon('cube')}<span class="asset-badge">${esc(j.state==='completed'?'HOÀN TẤT':j.state==='failed'?'THẤT BẠI':'ĐANG XỬ LÝ')}</span></div><div class="asset-details"><h3>${esc(j.title)}</h3><p>${j.mode==='video'?'Video':'Preview'} · ${esc(new Date(j.created).toLocaleString('vi-VN'))}</p><div class="asset-footer"><button class="text-button" data-import-job="${j.id}">Mở như dự án</button>${j.artifacts['video.mp4']?`<a class="text-button" href="${jobURL(j.id,'video.mp4')}?download=1">Tải MP4</a>`:''}</div></div></article>`).join('')||'<div class="empty-state">Chưa có bản render. Bắt đầu với một cảnh mẫu trong Studio.</div>';
 }
@@ -277,10 +286,11 @@ $('scene-json').addEventListener('input',markDirty);
 for(const id of ['aspect','resolution'])$(id).addEventListener('change',()=>{if(id==='aspect'&&$('resolution').value==='custom')$('resolution').value='draft';markDirty();updateMetrics();});
 $('new-project').onclick=safe(()=>newProject());
 $('save-project').onclick=safe(async()=>{await saveDraft();toast('Dự án đã được lưu');});
+$('resume-generation').onclick=safe(async()=>{setForm(await api(`/api/projects/${S.project.id}/plan`,{method:'POST',body:{auto_render:true}}));});
 $('generate').onclick=safe(async()=>{await saveDraft();setForm(await api(`/api/projects/${S.project.id}/plan`,{method:'POST',body:{auto_render:true}}));});
 $('pause-render').onclick=safe(async()=>{
   if(S.controlPending)return;
-  const id=S.project.id, action=['pausing','paused'].includes(S.project.job?.state)?'resume':'pause';
+  const id=S.project.id, action=S.project.state==='paused'||['pausing','paused'].includes(S.project.job?.state)?'resume':'pause';
   S.controlPending=true;updateProjectStatus();
   try{
     const project=await api(`/api/projects/${id}/control/${action}`,{method:'POST',body:{}});
@@ -333,9 +343,23 @@ document.addEventListener('click',safe(async event=>{
   if(el.dataset.useRef){await addReference(el.dataset.useRef);showPage('studio');showTab('script');return;}
   if(el.dataset.importJob){if(S.dirty&&!busy())await saveDraft();setForm(await api('/api/import-job',{method:'POST',body:{job_id:el.dataset.importJob}}));S.projects=await api('/api/projects');renderRecent();showPage('studio');return;}
 }));
-window.addEventListener('beforeunload',event=>{if(S.dirty){event.preventDefault();event.returnValue='';}});
+// Keep the tool open unless the user confirms leaving, even after saving.
+window.addEventListener('beforeunload',event=>{event.preventDefault();event.returnValue='';});
 const assetGenerator=initAssetGenerator({$,api,esc,icon,safe,toast,chooseFile,assetURL,loadLibrary,getAssets:()=>S.assets,useAsset:async path=>{
   if(busy())throw new Error('Chờ dự án hiện tại hoàn tất tác vụ');
   showPage('studio');showTab('script');toast('Asset đã có trong thư viện. AI sẽ dùng khi phù hợp với prompt.');
 }});
 boot().catch(error=>{$('connection-label').textContent='Không kết nối được máy chủ';toast(error.message,true);});
+
+$('process-grid').addEventListener('click',safe(async event=>{
+  const button=event.target.closest('button');if(!button)return;
+  if(button.dataset.resumeProcess){
+    button.disabled=true;
+    try{await api(`/api/processes/${button.dataset.resumeProcess}/resume`,{method:'POST',body:{}});await loadHistory();toast('Đã tiếp tục từ tiến trình đã lưu');}
+    finally{button.disabled=false;}
+  }
+  if(button.dataset.openProcess){
+    if(button.dataset.processKind==='asset-generation'){showPage('assetgen');await assetGenerator.load();assetGenerator.select(button.dataset.openProcess);}
+    else await openProject(button.dataset.openProcess);
+  }
+}));

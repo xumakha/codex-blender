@@ -47,14 +47,9 @@ def rgba(hex_color):
     return tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb) + (1,)
 
 
-def material(name, color, metallic=0, roughness=0.4):
-    mat = bpy.data.materials.new(name)
-    mat.use_nodes = True
-    shader = mat.node_tree.nodes.get("Principled BSDF")
-    shader.inputs["Base Color"].default_value = rgba(color)
-    shader.inputs["Metallic"].default_value = metallic
-    shader.inputs["Roughness"].default_value = roughness
-    return mat
+def material(name, color, metallic=0, roughness=0.4, transmission=0):
+    from material_library import get_material
+    return get_material('matte_plastic',color=color,metallic=metallic,roughness=roughness,transparency=transmission)
 
 
 def track(obj, target):
@@ -142,6 +137,8 @@ def animate_opacity(data, authored, fps, last):
                 shader = mat.node_tree.nodes.get('Principled BSDF')
                 if not shader:
                     continue
+                mat=mat.copy();slot.link='OBJECT';slot.material=mat
+                shader=mat.node_tree.nodes.get('Principled BSDF')
                 for time in sorted(times):
                     shader.inputs['Alpha'].default_value = math.prod(value_at(ancestor,time) for ancestor in chain)
                     shader.inputs['Alpha'].keyframe_insert(data_path='default_value',frame=min(last,1+round(time*fps)))
@@ -159,9 +156,8 @@ def add_object(data, assets, font):
            "torus": bpy.ops.mesh.primitive_torus_add, "plane": bpy.ops.mesh.primitive_plane_add,
            "image": bpy.ops.mesh.primitive_plane_add, "text": bpy.ops.object.text_add}
     if kind == "model":
-        before = set(bpy.context.scene.objects)
-        bpy.ops.import_scene.gltf(filepath=str(assets / data["asset"]))
-        imported = set(bpy.context.scene.objects) - before
+        from blender_instances import import_gltf
+        imported = import_gltf(assets / data['asset'])
         bpy.context.view_layer.update()
         selectors=data.get('asset_nodes',[])
         if selectors:
@@ -178,25 +174,31 @@ def add_object(data, assets, font):
                 child.vertex_groups.clear()
             for child in imported-set(chosen):bpy.data.objects.remove(child,do_unlink=True)
             imported=set(chosen)
+        elif any(data.get('asset_pivot',(0,0,0))):
+            pivot=Matrix.Translation(-Vector(data['asset_pivot']))
+            for child in imported:
+                if child.parent is None:child.matrix_world=pivot@child.matrix_world
         obj = bpy.data.objects.new(data["name"], None)
         bpy.context.collection.objects.link(obj)
         for child in imported:
             if child.parent is None:
                 child.parent = obj
         if data.get('recolor') is not None:
-            mat=material(data['name']+' variant',data['recolor'],data['metallic'],data['roughness'])
+            mat=material(data['name']+' variant',data['recolor'],data['metallic'],data['roughness'],data.get('transmission',0))
             shader=mat.node_tree.nodes.get('Principled BSDF')
             shader.inputs['Transmission Weight'].default_value=data.get('transmission',0)
             shader.inputs['IOR'].default_value=1.33 if data.get('transmission',0) else 1.45
             for child in imported:
-                if child.type=='MESH':child.data.materials.clear();child.data.materials.append(mat)
+                if child.type=='MESH':
+                    if not child.data.materials:child.data.materials.append(mat)
+                    for slot in child.material_slots:slot.link='OBJECT';slot.material=mat
         transform(obj, data)
         return obj
     ops[kind]()
     obj = bpy.context.object
     obj.name = data["name"]
     transform(obj, data)
-    mat = material(data["name"], data["color"], data["metallic"], data["roughness"])
+    mat = material(data["name"], data["color"], data["metallic"], data["roughness"],data.get('transmission',0))
     if kind == "text":
         obj.data.body = data["text"]
         obj.data.align_x = "CENTER"
@@ -206,6 +208,7 @@ def add_object(data, assets, font):
         if font:
             obj.data.font = font
     if kind == "image":
+        mat=mat.copy()
         image = bpy.data.images.load(str(assets / data["asset"]))
         tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
         tex.image = image
@@ -309,6 +312,12 @@ def build_scene(spec, assets, name, count):
         camera.keyframe_insert(data_path="rotation_euler", frame=frame)
         camera.data.keyframe_insert(data_path="lens", frame=frame)
         camera.data.keyframe_insert(data_path='ortho_scale', frame=frame)
+    if cam_data.get('auto_fit') and camera.data.type=='ORTHO' and not cam_data.get('keyframes') and not cam_data.get('end_location'):
+        from camera_framing import fit_orthographic
+        meshes=list({child for root in authored.values() for child in [root,*root.children_recursive] if child.type=='MESH'})
+        fit_orthographic(scene,camera,meshes,frames=sorted({1+round((scene.frame_end-1)*i/8) for i in range(9)}))
+        camera.data.keyframe_insert(data_path='ortho_scale',frame=1)
+        scene.frame_set(1)
     return scene
 
 

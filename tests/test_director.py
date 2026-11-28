@@ -17,6 +17,21 @@ def shot(start=0, end=5, **extra):
 
 
 class DirectorTests(unittest.TestCase):
+    def test_screenplay_input_preserves_asset_contract_without_geometry(self):
+        from codex_blender.director import screenplay_context
+        common={'prompt':'A gear turns','assets':[{'path':'gear.glb','prepared_assembly':{'objects':['large']}}],
+                'prepared_requirements':[{'id':'gear','label':'Gear','source':'A gear turns','role':'prop',
+                    'count':2,'objects':[{'kind':'empty','name':'root'},
+                    {'kind':'model','asset':'gear.glb','location':[1,2,3]}],'rigs':[{'bones':['bone']}]}],
+                'voices':[{'id':'voice'}],'prepared_constraints':['Keep all parts']}
+        result=screenplay_context(common)
+        requirement=result['prepared_requirements'][0]
+        self.assertEqual(requirement['model_count'],1)
+        self.assertEqual(requirement['count'],2);self.assertTrue(requirement['rigged'])
+        self.assertNotIn('objects',requirement);self.assertNotIn('assets',result)
+        self.assertIn('objects',common['prepared_requirements'][0])
+        self.assertEqual(result['prepared_constraints'],common['prepared_constraints'])
+
     @classmethod
     def setUpClass(cls):
         config.OUTPUTS.mkdir(exist_ok=True)
@@ -117,7 +132,8 @@ class DirectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=config.ROOT/'outputs') as tmp:
             root=Path(tmp);(root/'voice.wav').write_bytes(b'voice');(root/'font.ttf').write_bytes(b'font')
             spec=SceneSpec(duration=10,font='font.ttf',captions=True,shots=[shot(0,5,narration=[{'start':1,'end':3,'text':'First line','audio':'voice.wav'}]),shot(5,10,narration=[{'start':6,'end':8,'text':'Second line','audio':'voice.wav'}])])
-            with patch.object(audio.subprocess,'run') as run,patch.object(audio.imageio_ffmpeg,'get_ffmpeg_exe',return_value='ffmpeg'),patch('codex_blender.captions.font_family',return_value='Arial'):
+            with patch.object(audio.subprocess,'run') as run,patch.object(audio.imageio_ffmpeg,'get_ffmpeg_exe',return_value='ffmpeg'),patch('codex_blender.captions.font_family',return_value='Arial'),patch('PIL.ImageFont.truetype') as metrics:
+                metrics.return_value.getlength.side_effect=lambda text:len(text)*20
                 audio.encode_video(root,spec.model_dump(mode='json'),root)
             cmd=run.call_args.args[0];graph=cmd[cmd.index('-filter_complex')+1]
             self.assertIn('adelay=1000:all=1',graph)
@@ -130,7 +146,7 @@ class DirectorTests(unittest.TestCase):
             self.assertEqual(words[0]['start'],1)
             self.assertEqual(words[2]['start'],6)
             self.assertLessEqual(words[-1]['end'],8)
-            self.assertIn('\\fscy112',(root/'captions.ass').read_text())
+            self.assertIn('\\p1',(root/'captions.ass').read_text())
 
     def test_speech_never_silently_cuts_a_long_paragraph(self):
         with patch.object(audio,'audio_duration',return_value=20),patch.object(audio.subprocess,'run') as run:

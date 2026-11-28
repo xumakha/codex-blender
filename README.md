@@ -192,3 +192,8 @@ Smoke test dựng video thật 1 giây, 320×180 và dùng FFmpeg giải mã đ�
 Renderer nhận mô tả JSON có kiểm tra kiểu dữ liệu, không chạy đoạn Python từ prompt. Assets phải nằm trong thư mục `assets/`; output được lưu trong `outputs/`. Chỉ dùng GLB tự chứa cho mô hình. File `.blend` đầu ra có thể mở bằng Blender; không nhận `.blend` đầu vào có script. MCP dùng stdio, không mở cổng mạng.
 
 Tài liệu giao thức/cách kết nối: [OpenAI MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli). Render nền: [Blender command line](https://docs.blender.org/manual/en/latest/advanced/command_line/render.html).
+
+
+## Universal procedural assets and restored voice
+
+See [PROCEDURAL_ASSETS.md](PROCEDURAL_ASSETS.md) for the reusable Blender library, registry, generic blueprint/description composition, animation and scene APIs, preview generation and validation commands. Voice controls support prompt narration, TTS and uploaded recordings again; new video defaults are 1080x1920 at 30 FPS. Existing user settings and original assets are preserved.

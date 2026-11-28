@@ -18,8 +18,30 @@ def main():
     render.add_argument("--mode", choices=["preview", "video"], default="preview")
     status_parser = subs.add_parser("status", help="Check an existing render job")
     status_parser.add_argument("job_id")
+    assets=subs.add_parser('library',help='Search, build, validate or compose reusable assets')
+    asset_commands=assets.add_subparsers(dest='library_command',required=True)
+    search=asset_commands.add_parser('search');search.add_argument('query',nargs='?',default='');search.add_argument('--category');search.add_argument('--root')
+    sync=asset_commands.add_parser('sync');sync.add_argument('--root')
+    for action in ('build','validate','compose'):
+        command=asset_commands.add_parser(action);command.add_argument('--root')
+        if action=='build':command.add_argument('--resume',action='store_true')
+        if action=='compose':command.add_argument('input')
     args = parser.parse_args()
     try:
+        if args.command=='library':
+            from .asset_manager import AssetManager
+            if args.library_command in {'search','sync'}:
+                manager=AssetManager(args.root)
+                result=manager.search(args.query,category=args.category) if args.library_command=='search' else manager.sync_existing()
+                print(json.dumps(result,ensure_ascii=False,indent=2));return
+            import subprocess
+            from .config import ROOT,blender_command
+            script={'build':'build_procedural_library.py','validate':'validate_procedural_library.py','compose':'compose_object.py'}[args.library_command]
+            command=blender_command()+[str(ROOT/'scripts'/script),'--']
+            if args.library_command=='compose':command.append(args.input)
+            if args.root:command+=['--root',args.root]
+            if args.library_command=='build' and args.resume:command.append('--resume')
+            subprocess.run(command,cwd=ROOT,check=True);return
         if args.command == "studio":
             from .webapp import main as studio
             studio(args.port)

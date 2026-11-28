@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 from . import studio
 from .config import ROOT, assets_dir, asset_path, blender_command
-from .director import call_planner
+from .director import call_planner, PlannerInterrupted
 from .jobs import submit, status, job_path, write_json
 from .models import Model, ShotDesign, SceneSpec
 from .planning import object_names
@@ -154,6 +154,23 @@ def start(request):
     return public(pid)
 
 
+def resume(pid):
+    with studio.LOCK:
+        public(pid)
+        project = studio.read_project(pid)
+        if any(p['state'] in {'planning','exporting'} for p in collection()):
+            raise ValueError('Đang tạo asset. Chờ tác vụ hiện tại hoàn tất.')
+        if project['state'] not in {'error','ready'} or (project.get('asset_result') and not project.get('asset_items')):
+            raise ValueError('Tác vụ này không có bước dang dở.')
+        if project.get('asset_items') and all(i['state']=='completed' for i in project['asset_items']):
+            raise ValueError('Tất cả asset đã hoàn tất.')
+        draft = studio.Draft.model_validate(project['draft'])
+        root = Path(project['asset_root'])
+        studio.save_project(pid,state='planning',error=None)
+        studio.POOL.submit(run,pid,draft,root)
+    return public(pid)
+
+
 def build_one(pid,draft,root,planner_stage='asset',on_stage=None):
     def progress(stage):
         studio.save_project(pid,state='exporting' if stage=='exporting' else 'planning',asset_stage=stage)
@@ -164,9 +181,18 @@ def build_one(pid,draft,root,planner_stage='asset',on_stage=None):
         INSTRUCTIONS,planner_stage,validate_design)
     validate_design(design)
     scene = make_scene(design,draft.title)
-    job = submit(scene,'preview',root)
+    checkpoint = studio.project_path(pid)/(planner_stage+'-render.json')
+    if checkpoint.exists():
+        job = json.loads(checkpoint.read_text(encoding='utf-8'))
+        info = status(job['id'])
+        if info['state']=='failed':
+            from .jobs import retry
+            retry(job['id'])
+    else:
+        job = submit(scene,'preview',root)
+        write_json(checkpoint,{'id':job['id']})
     latest=studio.read_project(pid)
-    studio.save_project(pid,current_job=job['id'],jobs=latest['jobs']+[job['id']])
+    studio.save_project(pid,current_job=job['id'],jobs=list(dict.fromkeys(latest['jobs']+[job['id']])))
     progress('rendering')
     deadline = time.monotonic()+900
     while True:
@@ -197,6 +223,8 @@ def build_one(pid,draft,root,planner_stage='asset',on_stage=None):
     relative = destination.relative_to(root).as_posix()
     write_json(destination.with_suffix('.asset.json'),{'name':draft.title,'description':design.description or draft.prompt,
         'tags':['image-guided','3d'],'source':'blender','preview':destination.with_suffix('.png').relative_to(root).as_posix()})
+    from .asset_manager import AssetManager
+    AssetManager(root).sync_existing()
     return {'path':relative,'name':draft.title,'description':design.description,'root':str(root),'job_id':job['id']}
 
 
@@ -210,13 +238,17 @@ def run_multiple(pid,draft,root):
             raise ValueError('Mỗi đồ vật cần ID và tên riêng, không lặp các góc nhìn.')
         if any(not item.name.strip() or not item.prompt.strip() for item in inventory.items):
             raise ValueError('Mỗi asset cần tên và mô tả nhận diện trong ảnh.')
-    inventory=call_planner(pid,draft,root,AssetInventory,
-        {'prompt':draft.prompt,'collection_name':draft.title,'style':draft.style,'max_assets':limit},
-        INVENTORY_INSTRUCTIONS,'inventory',validate_inventory)
-    validate_inventory(inventory)
-    items=[{**item.model_dump(),'state':'pending','stage':'pending','result':None,'error':None} for item in inventory.items]
-    studio.save_project(pid,asset_items=items,asset_notes=inventory.notes)
+    items=project.get('asset_items',[])
+    if not items:
+        inventory=call_planner(pid,draft,root,AssetInventory,
+            {'prompt':draft.prompt,'collection_name':draft.title,'style':draft.style,'max_assets':limit},
+            INVENTORY_INSTRUCTIONS,'inventory',validate_inventory)
+        validate_inventory(inventory)
+        items=[{**item.model_dump(),'state':'pending','stage':'pending','result':None,'error':None} for item in inventory.items]
+        studio.save_project(pid,asset_items=items,asset_notes=inventory.notes)
     for item in items:
+        if item['state']=='completed':
+            continue
         studio.save_project(pid,asset_current_item=item['name'],current_job=None,error=None)
         def update(stage):
             item.update(state='running',stage=stage)
@@ -227,6 +259,10 @@ def run_multiple(pid,draft,root):
             selected.prompt=f"Build ONLY this object from the full reference image: {item['prompt']}\nCollection guidance: {draft.prompt}\nIgnore every other object on the sheet."
             result=build_one(pid,selected,root,planner_stage='item-'+item['id'],on_stage=update)
             item.update(state='completed',stage='completed',result=result,error=None)
+        except PlannerInterrupted as exc:
+            item.update(state='failed',stage='failed',error=str(exc))
+            studio.save_project(pid,asset_items=items)
+            raise
         except Exception as exc:
             item.update(state='failed',stage='failed',error=str(exc))
         studio.save_project(pid,asset_items=items)

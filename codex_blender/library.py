@@ -30,6 +30,9 @@ def catalog(root=None):
     root = root or assets_dir()
     root.mkdir(parents=True, exist_ok=True)
     result = []
+    registry_path=root/'asset_registry.json'
+    try:registered={a['source_file']:a for a in json.loads(registry_path.read_text(encoding='utf-8'))['assets']}
+    except (ValueError,OSError,KeyError):registered={}
     for p in sorted(root.rglob("*")):
         if not p.is_file() or p.suffix.lower() not in KINDS or not p.resolve().is_relative_to(root.resolve()):
             continue
@@ -37,11 +40,11 @@ def catalog(root=None):
             continue
         if p.suffix.lower() == ".png" and p.with_suffix(".glb").exists() and p.with_suffix(".asset.json").exists():
             continue  # The generated thumbnail belongs to its GLB, not a separate asset.
-        meta = {}
+        meta = dict(registered.get(p.relative_to(root).as_posix(),{}))
         sidecar = p.with_suffix(".asset.json")
         if sidecar.exists():
             try:
-                meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                meta.update(json.loads(sidecar.read_text(encoding="utf-8")))
             except (ValueError, OSError):
                 pass
         result.append({"path": p.relative_to(root).as_posix(), "name": meta.get("name", p.stem),
@@ -49,13 +52,15 @@ def catalog(root=None):
                        "source": meta.get("source", "imported"), "description": meta.get("description", ""),
                        "tags": meta.get("tags", []), "preview": meta.get("preview"),
                        "component_of": meta.get("component_of"),
+                       "asset_id":meta.get('asset_id'),"category":meta.get('category'),
+                       "internal":meta.get('internal',False),
                        "modified": p.stat().st_mtime})
     # Components remain addressable by the renderer/planner, but belong to one
     # library card. Shared assembly previews are thumbnails, not uploaded images.
     paths={item['path'] for item in result}
     previews={item['preview'] for item in result if item.get('preview')}
     for item in result:
-        item['internal']=bool(item.get('component_of') in paths or
+        item['internal']=bool(item.get('internal') or item.get('component_of') in paths or
                               (item['kind']=='image' and item['path'] in previews))
     return result
 

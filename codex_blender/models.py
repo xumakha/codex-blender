@@ -67,6 +67,7 @@ class Object(Model):
 
 
 class Camera(Model):
+    auto_fit: bool = False
     location: Vec3 = (7, -10, 6)
     target: Vec3 = (0, 0, 1)
     lens: float = Field(default=45, ge=10, le=200)
@@ -122,7 +123,7 @@ class BoneKeyframe(Model):
 
 
 class Bone(Model):
-    name: str = Field(pattern=r'^[A-Za-z][A-Za-z0-9_]{0,39}$')
+    name: str = Field(pattern=r'^[A-Za-z][A-Za-z0-9_.]{0,39}$')
     parent: str | None = None
     head: Vec3
     tail: Vec3
@@ -194,6 +195,30 @@ class AreaLight(Model):
     color: Color = "#FFFFFF"
 
 
+class AssemblyMotion(Model):
+    mode: Literal['explode','assemble']
+    root: str = Field(min_length=1,max_length=100)
+    parts: list[str] = Field(default_factory=list,max_length=150)
+    layout: Literal['radial','axis'] = 'radial'
+    axis: Vec3 = (0,0,1)
+    distance: float = Field(default=.5,gt=0,le=1000,allow_inf_nan=False)
+    start: float = Field(ge=0,le=MAX_DURATION)
+    end: float = Field(gt=0,le=MAX_DURATION)
+    stagger: float = Field(default=0,ge=0,le=.9,allow_inf_nan=False)
+
+
+def resolve_assembly_motions(value):
+    if value.assembly_motions:
+        from .assembly_motions import compile_motions
+        value.objects=[Object.model_validate(obj) for obj in compile_motions(
+            [o.model_dump(mode='json') for o in value.objects],
+            [m.model_dump(mode='json') for m in value.assembly_motions],
+            [r.model_dump(mode='json') for r in value.rigs])]
+        # Source planner JSON retains recipes; saved scenes contain ordinary editable keys.
+        value.assembly_motions=[]
+    return value
+
+
 class ShotDesign(Model):
     background: Color = "#101828"
     floor: Color = "#202C40"
@@ -205,6 +230,11 @@ class ShotDesign(Model):
     rigs: list[Rig] = Field(default_factory=list, max_length=30)
     bindings: list[ActionBinding] = Field(default_factory=list, max_length=100)
     element_bindings: list[ElementBinding] = Field(default_factory=list, max_length=60)
+    assembly_motions: list[AssemblyMotion] = Field(default_factory=list,max_length=30)
+
+    @model_validator(mode='after')
+    def resolve_motions(self):
+        return resolve_assembly_motions(self)
 
 
 class Shot(ShotBrief, ShotDesign):
@@ -337,10 +367,12 @@ class SceneSpec(Model):
     camera: Camera = Field(default_factory=Camera)
     objects: list[Object] = Field(default_factory=list, max_length=150)
     rigs: list[Rig] = Field(default_factory=list, max_length=30)
+    assembly_motions: list[AssemblyMotion] = Field(default_factory=list,max_length=30)
     shots: list[Shot] = Field(default_factory=list, max_length=60)
     captions: bool = False
     audio: str | None = None
     audio_mode: Literal['full','music_only'] = 'full'
+    speech_enabled: bool = True
     font: str | None = None
     voice_audio: str | None = None
     music: str | None = None
@@ -357,6 +389,9 @@ class SceneSpec(Model):
 
     @model_validator(mode="after")
     def timeline(self):
+        if self.shots and self.assembly_motions:
+            raise ValueError('Declare assembly motions inside their shot')
+        resolve_assembly_motions(self)
         validate_music(self.music_cues, self.duration)
         if any(not 0 <= effect.start < effect.end <= self.duration for effect in self.effects):
             raise ValueError("Sound effects must fit the video timeline")

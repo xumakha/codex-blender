@@ -1,0 +1,30 @@
+# Development and asset reuse
+
+- Preserve existing projects, preferences, voice controls, saved progress, pause/resume and render frames.
+- Search `assets/asset_registry.json` and the configured library before creating geometry. Reuse a finished
+  asset first, then assemble existing parts, then add a reusable procedural primitive. Custom meshes are last.
+- Never rebuild the library for every video. `scripts/build_procedural_library.py --resume` is an explicit
+  maintenance command; the video pipeline reads the existing library.
+- Discover newly added assets from the configured library on each planning run. Include them in retrieval
+  automatically; preserve validated completed project assemblies when the library grows.
+- Keep source models intact. Store additions in new files, validate them and register reusable results.
+- Repeated shapes share a mesh/model path. Color, size, location and motion are instance properties.
+- Preserve an existing compatible rig. Add bones or separate moving parts only when the requested motion needs it.
+- Export editable component recipes alongside composed GLBs; retain moving pivots through the video importer.
+  Verify animated assemblies through the actual renderer as well as static previews.
+- Use Z-up meters, front -Y, local child coordinates, meaningful pivots and positive scales. Blueprint rotations
+  are degrees. Explicitly declare parents and moving parts; do not infer them from a video topic.
+- Keep the style rounded, modular, soft voxel and warm, following `assets/references/`. Create original designs;
+  do not copy game characters. Examples are acceptance data, never branches limiting the composition engine.
+- Blender imports belong in lazy functions or Blender-only scripts. The server must start without importing bpy.
+- Material values are content-addressed. Shared geometry must use object-linked material slots so one instance's
+  appearance does not change other instances. Copy only when changing geometry or animating unique material data.
+- Validate geometry, hierarchy, materials, paths, registry IDs and animation before registering assets. Render
+  changed categories and inspect previews. Treat overlap warnings as candidates for inspection, not proven collisions.
+- Run relevant unittest suites and `scripts/validate_procedural_library.py` for procedural changes. Use temporary
+  libraries for tests. Do not erase user assets or overwrite original packs to make a test pass.
+- New video defaults are 1080x1920, 30 FPS. Explicit saved user settings take priority.
+- Speech follows the selected mode: auto, none, upload or TTS. Do not force music-only output globally.
+- Captions use short karaoke phrases (up to four words), with a rounded orange background behind the
+  current word. Preserve real word timings when available and identify estimated timing honestly.
+- Natural-language decomposition uses the existing Codex planner with validated JSON. Do not execute generated code.

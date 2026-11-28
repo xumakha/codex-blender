@@ -6,6 +6,8 @@ import subprocess
 import sys
 import threading
 import uuid
+import tempfile
+import time
 from datetime import datetime, timezone
 
 from .config import ROOT, ASSETS, OUTPUTS, blender_command, validate_assets, assets_dir
@@ -16,9 +18,22 @@ LOCK = threading.RLock()
 
 
 def write_json(path, value):
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp.replace(path)
+    path=Path(path);temp=None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,
+                                         prefix='.'+path.name+'-',suffix='.tmp',delete=False) as stream:
+            temp=Path(stream.name)
+            json.dump(value,stream,ensure_ascii=False,indent=2)
+            stream.flush();os.fsync(stream.fileno())
+        for attempt in range(12):
+            try:
+                temp.replace(path);break
+            except PermissionError:
+                if attempt==11:raise
+                # Windows readers/antivirus can hold a brief non-delete-sharing handle.
+                time.sleep(.02*(attempt+1))
+    finally:
+        if temp is not None:temp.unlink(missing_ok=True)
 
 
 def job_path(job_id):
@@ -46,7 +61,7 @@ def status(job_id):
         if not alive:
             data["state"] = "failed"
             data["error"] = f"Render đã bị ngắt ở {data['frames_rendered']}/{data['frames_total']} khung hình. Bấm Tiếp tục render để dựng các khung còn thiếu; xem render.log để kiểm tra chi tiết."
-    if data["state"] in {"queued", "rendering"} and (path / ".pause-requested").exists():
+    if data["state"] in {"queued", "rendering", "encoding"} and (path / ".pause-requested").exists():
         data["state"] = "paused" if (path / ".paused").exists() else "pausing"
     data['eta_seconds'] = None
     if data.get('mode') == 'video':
@@ -62,7 +77,7 @@ def control(job_id, action):
         current = status(job_id)
         path = job_path(job_id)
         if action == "pause":
-            if current["state"] not in {"queued", "rendering", "pausing", "paused"}:
+            if current["state"] not in {"queued", "rendering", "encoding", "pausing", "paused"}:
                 raise ValueError("Chỉ tạm dừng khi đang chờ hoặc đang render")
             (path / ".pause-requested").touch()
         elif action == "resume":

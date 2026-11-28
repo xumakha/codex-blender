@@ -40,6 +40,43 @@ class AssetPreparationTests(unittest.TestCase):
         check_plan_assets(self.plan,self.prepared)
         check_design_assets(self.plan.shots[0],self.design,self.prepared,self.root)
 
+    def test_compact_screenplay_resolves_paths_locally_and_rejects_unknown_ids(self):
+        data=self.plan.model_dump(mode='json')
+        for shot in data['shots']:
+            for element in shot['elements']:
+                element.pop('asset_paths');element.pop('rigged')
+        compact=director.ScreenplayPlan.model_validate(data)
+        self.assertNotIn('asset_paths',director.ScreenplayElement.model_fields)
+        resolved=director.complete_screenplay(compact,self.prepared)
+        check_plan_assets(resolved,self.prepared)
+        self.assertEqual(set(resolved.shots[0].elements[0].asset_paths),{'gear.glb','core-cube.glb'})
+        compact.shots[0].elements[0].requirement_id='unknown'
+        with self.assertRaisesRegex(ValueError,'Unknown prepared'):
+            director.complete_screenplay(compact,self.prepared)
+
+    def test_saved_assets_survive_library_growth_but_are_revalidated(self):
+        data={**self.prepared.model_dump(mode='json'),'source_signature':'same',
+              'policy':director.POLICY_VERSION,'ready':True,'library_fingerprint':'old'}
+        (self.root/'asset-preparation.json').write_text(json.dumps(data),encoding='utf-8')
+        load=lambda key: director.saved_preparation(self.root,key,self.models,'Gear drive',self.root)
+        self.assertEqual(load('same'),self.prepared)
+        self.assertIsNone(load('changed-prompt'))
+        (self.root/'gear.glb').write_bytes(b'broken')
+        self.assertIsNone(load('same'))
+
+    def test_partial_preparation_reuses_completed_requirements(self):
+        partial=self.prepared.model_copy(deep=True)
+        partial.requirements.append(type(partial.requirements[0])(
+            id='missing',label='Missing',source='Gear drive',role='prop',
+            reason='Needs articulation',missing='Needs a moving part'))
+        data={**partial.model_dump(mode='json'),'source_signature':'same',
+              'policy':director.POLICY_VERSION,'ready':False}
+        (self.root/'asset-preparation.json').write_text(json.dumps(data),encoding='utf-8')
+        self.assertIsNone(director.saved_preparation(self.root,'same',self.models,'Gear drive',self.root))
+        loaded=director.saved_preparation(self.root,'same',self.models,'Gear drive',self.root,allow_partial=True)
+        self.assertEqual(loaded,partial)
+        self.assertFalse(loaded.requirements[0].missing)
+
     def test_every_library_model_is_available_beyond_old_200_limit(self):
         assets=[{'path':'gear.glb','kind':'model','name':f'Asset {i}','tags':[]} for i in range(260)]
         assets.append({'path':'sofa.glb','kind':'image','name':'Not a model'})
@@ -47,6 +84,18 @@ class AssetPreparationTests(unittest.TestCase):
         self.assertEqual(len(inventory),260);self.assertEqual(inventory[-1]['name'],'Asset 259')
         changed=copy.deepcopy(inventory);changed[-1]['modified']=123
         self.assertNotEqual(fingerprint(inventory),fingerprint(changed))
+
+    def test_new_library_asset_is_discovered_without_rebuilding_or_restart(self):
+        from codex_blender.asset_context import select_models
+        before=model_inventory(catalog(self.root),self.root)
+        self.assertNotIn('new-telescope.glb',{m['path'] for m in before})
+        write_glb(self.root/'new-telescope.glb')
+        (self.root/'new-telescope.asset.json').write_text(json.dumps({
+            'name':'New telescope','tags':['astronomy'],'description':'New reusable telescope'}),encoding='utf-8')
+        after=model_inventory(catalog(self.root),self.root)
+        selected=select_models(after,'astronomy telescope',limit=1)
+        self.assertIn('new-telescope.glb',{m['path'] for m in selected})
+        self.assertNotEqual(fingerprint(before),fingerprint(after))
 
     def test_unprepared_unrelated_asset_is_rejected_in_shot(self):
         self.design.objects[0].asset='sofa.glb'
@@ -111,6 +160,29 @@ class AssetPreparationTests(unittest.TestCase):
         second=studio.Draft(prompt='Gear drive')
         self.assertEqual(signature(first),signature(second))
 
+    def test_missing_candidates_expand_search_before_generation(self):
+        data=self.root/'data';pid='c'*32;path=data/'projects'/pid;path.mkdir(parents=True)
+        draft=studio.Draft(prompt='Gear drive')
+        (path/'project.json').write_text(json.dumps({'id':pid,'draft':draft.model_dump(mode='json'),'state':'planning'}))
+        missing=AssetPreparation(requirements=[{'id':'drive','label':'Drive','source':'Gear drive',
+            'role':'prop','reason':'Needs articulation','missing':'Moving part'}])
+        stages=[]
+        def planner(pid,draft,root,model,task,instructions,stage,validate):
+            stages.append(stage)
+            self.assertEqual(len(task['models']),1 if stage=='assets' else 3)
+            validate(missing);return missing
+        def generate(*args):
+            self.assertEqual(stages,['assets','assets-expanded'])
+            raise RuntimeError('Stop before Blender')
+        with patch.object(studio,'DATA',data),patch.object(director,'call_planner',side_effect=planner), \
+             patch.object(director,'select_models',return_value=[self.models[0]]), \
+             patch('codex_blender.fonts.ensure_font',return_value='font.ttf'), \
+             patch('codex_blender.asset_generation.generate_missing',side_effect=generate):
+            studio.plan_scene(pid,draft,self.root)
+        self.assertEqual(stages,['assets','assets-expanded'])
+        saved=json.loads((path/'asset-preparation.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['generation_state'],'failed')
+
     def test_generation_is_completed_before_screenplay_and_prepared_components_are_used(self):
         data=self.root/'data';pid='b'*32;path=data/'projects'/pid;path.mkdir(parents=True)
         draft=studio.Draft(prompt='Gear drive')
@@ -151,6 +223,23 @@ class AssetPreparationTests(unittest.TestCase):
         value=AssetPreparation(requirements=[{'id':'camera','label':'Camera hold','source':'Camera fixed',
             'role':'graphic','reason':'Camera constraint'}])
         with self.assertRaisesRegex(ValueError,'constraints'):validate_preparation(value,self.models,'Camera fixed',self.root)
+
+    def test_recipe_components_are_inferred_from_catalog_not_reference_list(self):
+        from codex_blender.asset_generation import GeneratedAssembly,validate_generated
+        design=GeneratedAssembly(reference_assets=['core-cube.glb'],description='Reuse catalog component',ground=False,
+            objects=[{'name':'Gear','kind':'model','asset':'gear.glb'}])
+        validate_generated(design,self.models,self.root)
+        self.assertEqual(design.reference_assets,['core-cube.glb','gear.glb'])
+        validate_generated(design,self.models,self.root)
+        self.assertEqual(len(design.reference_assets),2)
+        design.objects[0].asset='invented.glb'
+        with self.assertRaisesRegex(ValueError,'invented.glb'):
+            validate_generated(design,self.models,self.root)
+
+    def test_large_recipe_can_list_more_than_forty_components(self):
+        from codex_blender.asset_generation import GeneratedAssembly
+        value=GeneratedAssembly(reference_assets=[f'part-{i}.glb' for i in range(65)],description='Large recipe',objects=[{'name':'part','kind':'cube'}])
+        self.assertEqual(len(value.reference_assets),65)
 
     def test_direct_scene_import_does_not_bypass_asset_preparation(self):
         scene=SceneSpec(prompt='Gear drive',ground=False,objects=[{'name':'Gear','kind':'model','asset':'gear.glb'}])

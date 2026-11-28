@@ -232,12 +232,17 @@ def fit_speech(source, destination, seconds):
     retime_words(source, destination, speed)
 
 
-async def synthesize_cues(scene, root):
+async def synthesize_cues(scene, root, on_progress=None):
+    total=sum(len(shot.narration) for shot in scene.shots)
+    completed=0
+    if on_progress:on_progress(0,total)
     folder = root / 'voices'
     folder.mkdir(exist_ok=True)
     for shot in scene.shots:
         for cue in shot.narration:
             if cue.audio:
+                completed+=1
+                if on_progress:on_progress(completed,total)
                 continue
             digest = hashlib.sha256(f'{cue.voice_id}|{cue.rate}|{cue.text}'.encode()).hexdigest()[:24]
             source = folder / f'cue-{digest}.mp3'
@@ -252,12 +257,14 @@ async def synthesize_cues(scene, root):
                     source_duration = await asyncio.to_thread(audio_duration, source)
                     retime_words(source, destination, max(1, source_duration/(cue.end-cue.start)))
             cue.audio = destination.relative_to(root).as_posix()
+            completed+=1
+            if on_progress:on_progress(completed,total)
 
 
 def encode_video(path, spec, root):
     duration = max(1, round(spec["duration"] * spec["fps"])) / spec["fps"]
     cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-framerate", str(spec["fps"]), "-start_number", "1", "-i", str(path / "frames" / "frame_%04d.png")]
-    cues = [cue for shot in spec.get('shots', []) for cue in shot.get('narration', [])]
+    cues = [cue for shot in spec.get('shots', []) for cue in shot.get('narration', [])] if spec.get('speech_enabled',True) else []
     music_only = spec.get('audio_mode') == 'music_only'
     if not music_only and any(not cue.get('audio') for cue in cues):
         raise ValueError("Lời thoại trong timeline chưa được tạo thành âm thanh")
@@ -330,12 +337,12 @@ def encode_video(path, spec, root):
         captions = [(spec['subtitles'], 0, duration, spec.get('voice_audio'))] if spec.get('subtitles') else [
             (cue['text'], cue['start'], cue['end'], cue.get('audio')) for cue in cues]
         events, estimated = [], False
-        for text, start, end, audio in captions:
+        for cue_index,(text, start, end, audio) in enumerate(captions):
             words = load_words(asset_path(audio, root)) if audio and not music_only else []
             cue_events = word_events(text, start, end, words)
             estimated = estimated or any(event['timing'] == 'estimated' for event in cue_events)
-            events.extend(cue_events)
-        write_ass(path/'captions.ass', events, spec['width'], spec['height'], font_family(subtitle_font))
+            events.extend({**event,'cue':cue_index} for event in cue_events)
+        write_ass(path/'captions.ass', events, spec['width'], spec['height'], font_family(subtitle_font),font_path=subtitle_font)
         (path/'caption-timing.json').write_text(json.dumps({'estimated': estimated, 'words': events}, ensure_ascii=False), encoding='utf-8')
         cmd += ['-vf', 'ass=filename=captions.ass:fontsdir=caption-fonts']
     cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(duration), str(path / "video.mp4")]

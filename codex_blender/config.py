@@ -42,6 +42,17 @@ def source_revision() -> str:
     return digest.hexdigest()[:16]
 
 
+def codex_environment() -> dict[str, str]:
+    """Supply the real user home to native CLI children on Windows."""
+    env = os.environ.copy()
+    user_home = str(Path.home())
+    if not env.get('HOME'):
+        env['HOME'] = user_home
+    if not env.get('CODEX_HOME'):
+        env['CODEX_HOME'] = str(Path(user_home)/'.codex')
+    return env
+
+
 def codex_command() -> list[str]:
     explicit = os.environ.get("CODEX_PATH")
     executable = explicit or shutil.which("codex.exe" if os.name == "nt" else "codex") or shutil.which("codex.cmd")

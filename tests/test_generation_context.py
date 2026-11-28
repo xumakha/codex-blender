@@ -7,7 +7,7 @@ from codex_blender.asset_generation import generation_context
 
 
 class GenerationContextTests(unittest.TestCase):
-    def test_large_library_keeps_catalog_and_only_relevant_mesh_details(self):
+    def test_large_library_retrieves_relevant_candidates_and_mesh_details(self):
         models=[{'path':f'character-{i}.glb','name':'Unrelated character',
                  'prepared_assembly':{'objects':['x'*20000]}} for i in range(500)]
         models += [{'path':'core-sphere.glb','name':'Core sphere'},
@@ -18,12 +18,22 @@ class GenerationContextTests(unittest.TestCase):
                     'metadata':{'preview':path+'.png','unneeded':'x'*1000000}}
         with patch('codex_blender.asset_generation.inspect_reference',side_effect=inspect) as read:
             compact,details=generation_context(requirement,models,None)
-        self.assertEqual(len(compact),len(models))
+        self.assertLessEqual(len(compact),36)
+        self.assertIn('food.glb',[m['path'] for m in compact])
         self.assertEqual(details[0]['path'],'food.glb')
         self.assertIn('core-sphere.glb',[d['path'] for d in details])
         self.assertLessEqual(read.call_count,12)
         self.assertLess(len(json.dumps({'models':compact,'details':details})),200000)
         self.assertEqual(details[0]['nodes'][0]['center'][0],0.12346)
+
+    def test_retrieval_keeps_recipe_dependencies_and_removes_file_metadata(self):
+        from codex_blender.asset_context import select_models
+        models=[{'path':'chair.glb','name':'chair','bytes':999,'modified':123,
+                 'prepared_assembly':{'objects':[{'asset':'leg.glb'}]}},
+                {'path':'leg.glb','name':'leg'}, {'path':'other.glb','name':'other'}]
+        chosen=select_models(models,'chair',limit=1)
+        self.assertEqual({m['path'] for m in chosen},{'chair.glb','leg.glb'})
+        self.assertNotIn('bytes',chosen[0]);self.assertNotIn('modified',chosen[0])
 
     def test_mesh_details_respect_budget(self):
         models=[{'path':f'food-{i}.glb','name':'Food'} for i in range(15)]

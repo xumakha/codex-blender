@@ -97,6 +97,11 @@ async def asset_generations(request):
     return JSONResponse(assetgen.collection())
 
 
+async def resume_asset_generation(request):
+    from . import assetgen
+    return JSONResponse(assetgen.resume(request.path_params['pid']),status_code=202)
+
+
 async def asset_generation_detail(request):
     from . import assetgen
     return JSONResponse(assetgen.public(request.path_params['pid']))
@@ -280,19 +285,54 @@ async def import_job(request):
     return JSONResponse(studio.save_project(project["id"],current_job=jid,jobs=[jid]))
 
 
+async def processes(request):
+    result=[]
+    for path in (studio.DATA/'projects').glob('*/project.json'):
+        try:
+            project=studio.read_project(path.parent.name)
+            job=project.get('job') or {}
+            state=project['state'] if project['state'] in {'planning','preparing_audio','exporting','error','paused'} else job.get('state',project['state'])
+            items=project.get('asset_items',[])
+            result.append({'id':project['id'],'title':project['draft']['title'],
+                'kind':project.get('kind','video'),'state':state,'updated':project['updated'],
+                'stage':project.get('asset_stage') or project.get('planning_detail') or state,
+                'error':project.get('error'),'frames_rendered':job.get('frames_rendered',0),
+                'frames_total':job.get('frames_total',0),'items_total':len(items),
+                'items_completed':sum(i['state']=='completed' for i in items),
+                'can_resume':state in {'error','failed','paused','pausing'} or any(i['state']!='completed' for i in items) and state=='ready'})
+        except (ValueError,OSError):
+            continue
+    return JSONResponse(sorted(result,key=lambda p:p['updated'],reverse=True))
+
+
+async def asset_registry(request):
+    from .asset_manager import AssetManager
+    manager=AssetManager()
+    if request.method=='POST':return JSONResponse(manager.sync_existing())
+    return JSONResponse(manager.search(request.query_params.get('q',''),category=request.query_params.get('category')))
+
+
+async def resume_process(request):
+    return JSONResponse(studio.resume_process(request.path_params['pid']),status_code=202)
+
+
 @asynccontextmanager
 async def lifespan(app):
     for p in (studio.DATA / "projects").glob("*/project.json"):
         data = json.loads(p.read_text(encoding="utf-8"))
         if data.get("state") in {"planning", "preparing_audio", "exporting"}:
             extra = {'asset_stage':'failed'} if data.get('kind') == 'asset-generation' else {}
-            studio.save_project(p.parent.name, state="error", error="Ứng dụng đã khởi động lại trước khi tác vụ hoàn tất. Bạn có thể chạy lại.", **extra)
+            studio.save_project(p.parent.name, state="error", interrupted_stage=data['state'], error="Tác vụ đã bị ngắt khi đóng app. Tiến trình đã lưu; bấm Tiếp tục để xử lý phần còn lại.", **extra)
     yield
 
 
 routes=[Route("/api/preferences",user_preferences,methods=["GET","POST"]),Route("/api/bootstrap",bootstrap),Route("/api/library",list_library),Route("/api/projects",project_collection,methods=["GET","POST"]),
+    Route('/api/processes',processes),
+    Route('/api/asset-registry',asset_registry,methods=['GET','POST']),
+    Route('/api/processes/{pid}/resume',resume_process,methods=['POST']),
     Route('/api/asset-generations',asset_generations,methods=['GET','POST']),
     Route('/api/asset-generations/{pid}',asset_generation_detail),
+    Route('/api/asset-generations/{pid}/resume',resume_asset_generation,methods=['POST']),
     Route('/api/asset-generations/{pid}/files/{name}',asset_generation_artifact),
     Route('/api/asset-generations/{pid}/items/{item_id}/files/{name}',asset_generation_artifact),
     Route("/api/projects/{pid}/control/{action}",control_render,methods=["POST"]),
