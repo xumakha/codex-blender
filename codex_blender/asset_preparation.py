@@ -165,6 +165,26 @@ def validate_preparation(preparation,models,prompt,root):
 def missing_assets(preparation):
     return [f'{r.label}: {r.missing}' for r in preparation.requirements if r.missing]
 
+
+def preflight_assets(preparation, models, prompt, root, plan=None):
+    """Check every prepared file/assembly before any shot design or video render."""
+    validate_preparation(preparation, models, prompt, root)
+    missing = missing_assets(preparation)
+    if missing:
+        raise ValueError('Assets chưa hoàn tất trước khi dựng cảnh: ' + '; '.join(missing))
+    requirements = {r.id:r for r in preparation.requirements}
+    report = {'ready':True, 'requirements':[
+        {'id':r.id, 'label':r.label, 'asset_paths':sorted(paths(r)),
+         'model_instances':dict(model_counts(r.objects)), 'rigs':len(r.rigs)}
+        for r in preparation.requirements], 'shots':[]}
+    if plan is not None:
+        check_plan_assets(plan, preparation)
+        for index, shot in enumerate(plan.shots, 1):
+            ids = sorted({e.requirement_id for e in shot.elements if e.construction!='overlay'})
+            report['shots'].append({'shot':index, 'title':shot.title, 'requirements':ids,
+                'asset_paths':sorted(set().union(*(paths(requirements[rid]) for rid in ids)))})
+    return report
+
 def check_plan_assets(plan,preparation):
     requirements={r.id:r for r in preparation.requirements};used=set()
     if plan.export_assets:raise ValueError('Video chỉ sử dụng assets có sẵn; không tự xuất thêm asset mới')
@@ -188,15 +208,21 @@ def check_design_assets(brief,design,preparation,root):
     check_models(design.objects,allowed,root)
     validate_rigs(design.rigs,design.objects,brief.end-brief.start)
     if design.ground:raise ValueError('Sàn/bối cảnh phải dùng asset đã chuẩn bị; đặt ground=false')
-    from .geometry import descendants,expand_objects
+    from .geometry import element_ownership,expand_objects
     templates=[o.model_dump(mode='json') for o in design.objects];bound=set();expanded=expand_objects(templates)
+    ownership=element_ownership(templates,design.element_bindings)
     for element in brief.elements:
         if element.construction=='overlay':continue
         binding=next((b for b in design.element_bindings if b.element_id==element.id),None)
         if binding is None:raise ValueError(f'{element.label}: thiếu nhóm vật thể từ assets')
-        owned=descendants(templates,binding.objects);models=[o for o in design.objects if o.name in owned and o.kind=='model']
+        owned=ownership[element.id];models=[o for o in design.objects if o.name in owned and o.kind=='model']
         if requirements[element.requirement_id].rigs and not any(rig.root in owned for rig in design.rigs):raise ValueError(f'{element.label}: thiếu rig đã chuẩn bị cho chuyển động')
-        if not models or {o.asset for o in models}!=set(element.asset_paths):raise ValueError(f'{element.label}: không dùng đủ và đúng asset đã chuẩn bị')
+        actual_paths={o.asset for o in models}
+        expected_paths=set(element.asset_paths)
+        if not models or actual_paths!=expected_paths:
+            raise ValueError(f'{element.label}: liên kết asset trong cảnh không khớp; '
+                f'thiếu: {sorted(expected_paths-actual_paths)}; ngoài bộ: {sorted(actual_paths-expected_paths)}. '
+                'Giữ đủ component đã chuẩn bị và sửa element_bindings; không tạo lại asset đã có.')
         from collections import Counter
         actual=Counter(o['asset'] for o in expanded if o['kind']=='model' and o['name'].split('__R',1)[0] in owned)
         expected=model_counts(requirements[element.requirement_id].objects)

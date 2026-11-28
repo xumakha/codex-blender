@@ -7,3 +7,5 @@
 .pipeline-progress{display:grid;gap:14px;margin-top:18px}.pipeline-label{display:flex;justify-content:space-between;gap:12px;font-size:11px;line-height:1.6}.pipeline-step .progress-track{margin-top:5px;height:5px}.pipeline-step small{display:block;margin-top:5px;color:#8b9e86;font-size:11px;overflow-wrap:anywhere}.pipeline-step.pending,.pipeline-step.skipped{opacity:.5}.pipeline-step.completed .pipeline-label{color:var(--lime)}
 #asset-generation-settings input[type="checkbox"]{width:auto;accent-color:var(--lime)}
 #asset-generation-settings input[type="number"]{width:6rem}
+#shutdown-server{margin-top:16px;color:#e8aaa1}#app-stopped{max-width:440px}
+.recent-project-row{display:flex;align-items:center;gap:4px}.recent-project-row [data-project]{flex:1;min-width:0}.recent-projects .delete-project{width:auto;flex-shrink:0;padding:8px;color:#e8aaa1;border-radius:6px}.recent-projects .delete-project:before{content:none}.recent-projects .delete-project:hover{background:#59332e;color:#fff}

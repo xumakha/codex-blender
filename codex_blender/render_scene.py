@@ -238,8 +238,16 @@ def add_object(data, assets, font, mesh_cache=None):
         obj = bpy.data.objects.new(data['name'], curve)
         bpy.context.collection.objects.link(obj)
     else:
-        ops[kind]()
-        obj = bpy.context.object
+        primitive = kind in {'cube', 'sphere', 'cylinder', 'cone', 'torus', 'plane'}
+        cache_key = ('primitive', kind)
+        if primitive and mesh_cache is not None and cache_key in mesh_cache:
+            obj = bpy.data.objects.new(data['name'], mesh_cache[cache_key])
+            bpy.context.collection.objects.link(obj)
+        else:
+            ops[kind]()
+            obj = bpy.context.object
+            if primitive and mesh_cache is not None:
+                mesh_cache[cache_key] = obj.data
     obj.name = data["name"]
     transform(obj, data)
     mat = material(data["name"], data["color"], data["metallic"], data["roughness"],data.get('transmission',0))
@@ -260,7 +268,13 @@ def add_object(data, assets, font, mesh_cache=None):
         mat.node_tree.links.new(tex.outputs["Color"], shader.inputs["Base Color"])
         # Plane base shape is square; preserve image aspect before user scaling.
         obj.scale.x *= image.size[0] / max(1, image.size[1])
-    obj.data.materials.append(mat)
+    if kind in {'cube', 'sphere', 'cylinder', 'cone', 'torus', 'plane'}:
+        if not obj.data.materials:
+            obj.data.materials.append(mat)
+        obj.material_slots[0].link = 'OBJECT'
+        obj.material_slots[0].material = mat
+    else:
+        obj.data.materials.append(mat)
     shader=mat.node_tree.nodes.get('Principled BSDF')
     shader.inputs['Transmission Weight'].default_value=data.get('transmission',0)
     if data.get('bevel',0) and obj.type=='MESH':
@@ -510,5 +524,8 @@ def run(spec_path, assets_path, mode):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
     run(*args)

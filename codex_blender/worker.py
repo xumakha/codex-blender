@@ -31,6 +31,8 @@ def main():
         checkpoint(path)
         command = blender_command() + [str(ROOT / "codex_blender" / "render_scene.py"), "--", str(path / "scene.json"), str(root), data["mode"]]
         env = os.environ.copy()
+        # bpy runs under Python on Windows too; Vietnamese titles must survive log output.
+        env['PYTHONIOENCODING'] = 'utf-8'
         # Keep Blender's user configuration and extension cache local to this job.
         for key, directory in (("BLENDER_USER_RESOURCES", "blender-user"), ("BLENDER_USER_CONFIG", "blender-user/config"), ("BLENDER_USER_EXTENSIONS", "blender-user/extensions")):
             local = path / directory

@@ -73,6 +73,8 @@ def status(job_id):
     if data["state"] in {"queued", "rendering", "encoding"} and (path / ".pause-requested").exists():
         data["state"] = "paused" if (path / ".paused").exists() else "pausing"
     data['eta_seconds'] = None
+    if (path/'.cancelled').exists():
+        data.update(state='cancelled',error='Dự án đã được xóa; tác vụ đã hủy')
     if data.get('mode') == 'video':
         if data['state'] == 'completed':
             data['eta_seconds'] = 0

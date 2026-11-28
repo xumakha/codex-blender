@@ -40,6 +40,51 @@ class AssetPreparationTests(unittest.TestCase):
         check_plan_assets(self.plan,self.prepared)
         check_design_assets(self.plan.shots[0],self.design,self.prepared,self.root)
 
+    def test_carried_object_keeps_separate_asset_ownership_under_vehicle_parent(self):
+        from codex_blender.planning import check_elements
+        cargo=type(self.prepared.requirements[0])(
+            id='cargo',label='Cargo',source='Gear drive',role='prop',reason='Carried load',
+            objects=[Object(name='cargo',kind='model',asset='sofa.glb')])
+        self.prepared.requirements.append(cargo)
+        element=self.plan.shots[0].elements[0].model_copy(deep=True)
+        element.id='cargo';element.requirement_id='cargo';element.asset_paths=['sofa.glb']
+        self.plan.shots[0].elements.append(element)
+        self.design.objects.append(Object(name='vehicle',kind='empty'))
+        for obj in self.design.objects:
+            if obj.name!='vehicle':obj.parent='vehicle'
+        self.design.objects.append(Object(name='load',kind='model',asset='sofa.glb',parent='vehicle'))
+        self.design.element_bindings[0].objects=['vehicle']
+        from codex_blender.models import ElementBinding
+        self.design.element_bindings.append(ElementBinding(element_id='cargo',objects=['load']))
+        check_elements(self.plan.shots[0],self.design)
+        check_design_assets(self.plan.shots[0],self.design,self.prepared,self.root)
+        # A load binding cannot be used to disguise a genuinely absent vehicle part.
+        self.design.objects=[obj for obj in self.design.objects if obj.name!='housing']
+        with self.assertRaisesRegex(ValueError,'liên kết asset'):
+            check_design_assets(self.plan.shots[0],self.design,self.prepared,self.root)
+
+    def test_preflight_checks_all_shots_and_rejects_missing_or_broken_models(self):
+        from codex_blender.asset_preparation import preflight_assets
+        report=preflight_assets(self.prepared,self.models,'Gear drive',self.root,self.plan)
+        self.assertTrue(report['ready'])
+        self.assertEqual(report['shots'][0]['requirements'],['drive'])
+        self.assertEqual(report['requirements'][0]['model_instances']['core-cube.glb'],2)
+        (self.root/'gear.glb').write_bytes(b'broken')
+        with self.assertRaises(ValueError):
+            preflight_assets(self.prepared,self.models,'Gear drive',self.root,self.plan)
+        self.prepared.requirements[0].objects=[]
+        self.prepared.requirements[0].missing='Needs a wheel'
+        with self.assertRaisesRegex(ValueError,'chưa hoàn tất'):
+            preflight_assets(self.prepared,self.models,'Gear drive',self.root,self.plan)
+
+    def test_explicitly_binding_same_model_to_two_elements_is_still_rejected(self):
+        from codex_blender.geometry import element_ownership
+        from codex_blender.models import ElementBinding
+        bindings=[ElementBinding(element_id='one',objects=['gear']),
+                  ElementBinding(element_id='two',objects=['gear'])]
+        with self.assertRaisesRegex(ValueError,'multiple elements'):
+            element_ownership([o.model_dump(mode='json') for o in self.design.objects],bindings)
+
     def test_compact_screenplay_resolves_paths_locally_and_rejects_unknown_ids(self):
         data=self.plan.model_dump(mode='json')
         for shot in data['shots']:
@@ -142,7 +187,7 @@ class AssetPreparationTests(unittest.TestCase):
         missing=AssetPreparation(requirements=[{'id':'dragon','label':'Dragon','source':'A dragon','role':'prop',
             'reason':'Cannot assemble the required detailed skin','missing':'Chưa có bộ phận phù hợp'}])
         def fake_planner(pid,draft,root,model,task,instructions,stage,validate):
-            self.assertEqual(stage,'assets');self.assertEqual(len(task['models']),3);validate(missing);return missing
+            self.assertIn(stage,('assets','assets-audit'));self.assertEqual(len(task['models']),3);validate(missing);return missing
         with patch.object(studio,'DATA',data),patch.object(director,'call_planner',side_effect=fake_planner) as planner, \
              patch('codex_blender.fonts.ensure_font',return_value='font.ttf'),patch.object(studio,'render_project') as render, \
              patch('codex_blender.asset_generation.generate_missing',side_effect=RuntimeError('Export failed')) as generate:
@@ -150,7 +195,7 @@ class AssetPreparationTests(unittest.TestCase):
         saved=json.loads((path/'project.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'],'error');self.assertFalse(saved['asset_preparation']['ready'])
         self.assertIn('Dragon',saved['error']);self.assertFalse((path/'screenplay.json').exists())
-        self.assertEqual(planner.call_count,1);render.assert_not_called()
+        self.assertEqual(planner.call_count,2);render.assert_not_called()
         generate.assert_called_once()
         self.assertEqual(saved['asset_preparation']['generation_state'],'failed')
 
@@ -159,6 +204,41 @@ class AssetPreparationTests(unittest.TestCase):
         first=studio.Draft(prompt='Gear drive',style='Old clay preset',selected_assets=['sofa.glb'])
         second=studio.Draft(prompt='Gear drive')
         self.assertEqual(signature(first),signature(second))
+
+    def test_direct_auto_workflow_cannot_bypass_asset_preparation(self):
+        draft=studio.Draft(prompt='Gear drive',generation_workflow='direct')
+        with patch.object(director,'plan_project') as prepared, \
+             patch.object(director,'plan_direct_project') as direct:
+            studio.plan_scene('d'*32,draft,self.root,auto_render=True)
+        prepared.assert_called_once_with('d'*32,draft,self.root,True,'video')
+        direct.assert_not_called()
+
+    def test_audit_finds_omitted_asset_and_blocks_screenplay_until_generated(self):
+        data=self.root/'data';pid='e'*32;path=data/'projects'/pid;path.mkdir(parents=True)
+        draft=studio.Draft(prompt='Gear drive and grass')
+        (path/'project.json').write_text(json.dumps({'id':pid,'draft':draft.model_dump(mode='json'),'state':'planning'}))
+        stages=[]
+        def planner(pid,draft,root,model,task,instructions,stage,validate):
+            stages.append(stage)
+            value=self.prepared.model_copy(deep=True)
+            if stage=='assets-audit':
+                value.requirements.append(type(value.requirements[0])(
+                    id='grass',label='Grass',source='grass',role='setting',
+                    reason='Required ground cover',missing='Prepare missing grass'))
+            validate(value)
+            return value
+        with patch.object(studio,'DATA',data),patch.object(director,'call_planner',side_effect=planner), \
+             patch('codex_blender.fonts.ensure_font',return_value='font.ttf'), \
+             patch('codex_blender.asset_generation.generate_missing') as generate, \
+             patch.object(studio,'render_project') as render:
+            studio.plan_scene(pid,draft,self.root,auto_render=True)
+        self.assertEqual(stages,['assets','assets-audit'])
+        generate.assert_called_once()
+        render.assert_not_called()
+        saved=json.loads((path/'project.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['state'],'error')
+        self.assertFalse(saved['asset_preparation']['ready'])
+        self.assertFalse((path/'screenplay.json').exists())
 
     def test_missing_candidates_expand_search_before_generation(self):
         data=self.root/'data';pid='c'*32;path=data/'projects'/pid;path.mkdir(parents=True)
@@ -172,14 +252,14 @@ class AssetPreparationTests(unittest.TestCase):
             self.assertEqual(len(task['models']),1 if stage=='assets' else 3)
             validate(missing);return missing
         def generate(*args):
-            self.assertEqual(stages,['assets','assets-expanded'])
+            self.assertEqual(stages,['assets','assets-expanded','assets-audit'])
             raise RuntimeError('Stop before Blender')
         with patch.object(studio,'DATA',data),patch.object(director,'call_planner',side_effect=planner), \
              patch.object(director,'select_models',return_value=[self.models[0]]), \
              patch('codex_blender.fonts.ensure_font',return_value='font.ttf'), \
              patch('codex_blender.asset_generation.generate_missing',side_effect=generate):
             studio.plan_scene(pid,draft,self.root)
-        self.assertEqual(stages,['assets','assets-expanded'])
+        self.assertEqual(stages,['assets','assets-expanded','assets-audit'])
         saved=json.loads((path/'asset-preparation.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['generation_state'],'failed')
 
@@ -193,7 +273,12 @@ class AssetPreparationTests(unittest.TestCase):
         stages=[]
         def planner(pid,draft,root,model,task,instructions,stage,validate):
             stages.append(stage)
-            value=pending if stage=='assets' else self.plan if stage=='screenplay' else self.design
+            value=pending if stage in ('assets','assets-audit') else self.plan if stage=='screenplay' else self.design
+            if stage=='shot-01':
+                preflight=json.loads((path/'asset-preflight.json').read_text(encoding='utf-8'))
+                self.assertEqual(preflight['stage'],'all_shots')
+                self.assertTrue(preflight['ready'])
+                self.assertEqual(len(preflight['shots']),1)
             validate(value);return value
         def generate(pid,draft,root,requirement,models,planner):
             stages.append('generate')
@@ -207,7 +292,7 @@ class AssetPreparationTests(unittest.TestCase):
             studio.plan_scene(pid,draft,self.root)
         saved=json.loads((path/'project.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'],'ready',saved.get('error'))
-        self.assertEqual(stages,['assets','generate','screenplay','shot-01'])
+        self.assertEqual(stages,['assets','assets-audit','generate','screenplay','shot-01'])
         self.assertTrue(saved['asset_preparation']['ready'])
 
     def test_generated_materials_and_native_details_are_authorized_with_library_references(self):

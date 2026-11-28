@@ -38,8 +38,13 @@ function readForm(){
   return draft;
 }
 function updateGenerationSettings(){
+  const local=$('generation-workflow').value==='local';
+  $('prompt').maxLength=local?1000000:70002;
+  $('local-video-controls').hidden=!local;
+  $('ai-generation-controls').hidden=local;
+  for(const id of ['asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'])$(id).disabled=busy()||local;
   $('asset-mode-description').textContent={auto:'Dùng tài nguyên phù hợp và tự dựng phần còn thiếu.',full_ai:'Tự dựng toàn bộ vật thể bằng Blender.',library_first:'Ưu tiên các model phù hợp trong thư viện và tự dựng khi cần.'}[$('asset-generation-mode').value];
-  $('max-repair-attempts').disabled=busy()||!$('auto-repair').checked;
+  $('max-repair-attempts').disabled=busy()||local||!$('auto-repair').checked;
 }
 function setForm(project){
   S.project=project;
@@ -71,15 +76,32 @@ async function openProject(id){
   if(S.dirty && S.project && !busy()) await saveDraft();
   setForm(await api(`/api/projects/${id}`)); showPage('studio');
 }
-async function newProject(template){
+async function newProject(template, title){
   await preferences.flush();
   if(S.dirty && S.project && !busy()) await saveDraft();
-  const project=await api('/api/projects',{method:'POST',body:template?{template}:{}});
+  const project=await api('/api/projects',{method:'POST',body:template?{template}:{draft:{title:title||'Video mới'}}});
   S.projects=await api('/api/projects');setForm(preferences.restore(project));showPage('studio');showTab('script');
   toast(template?'Đã nạp cảnh mẫu. Bạn có thể render ngay.':'Đã tạo dự án mới');
 }
 function busy(){ const p=S.project;return p&&(['planning','preparing_audio','exporting','paused'].includes(p.state)||['queued','rendering','encoding','pausing','paused'].includes(p.job?.state)); }
-function renderRecent(){ $('recent-projects').innerHTML=S.projects.slice(0,8).map(p=>`<button data-project="${p.id}" class="${p.id===S.project?.id?'active':''}" title="${esc(p.title)}">${esc(p.title)}</button>`).join('')||'<p class="helper" style="padding:0 14px">Chưa có dự án</p>'; }
+const deleteUpdateMessage='Server đang chạy bản cũ. Khi tác vụ kết thúc, chạy lại start-studio.cmd rồi tải lại trang để dùng nút Xóa.';
+function renderRecent(){
+  const canDelete=S.capabilities?.includes('delete_project');
+  $('recent-projects').innerHTML=(S.projects.map(p=>`<div class="recent-project-row"><button data-project="${p.id}" class="${p.id===S.project?.id?'active':''}" title="${esc(p.title)}">${esc(p.title)}</button><button class="delete-project" data-delete-project="${p.id}" aria-label="Xóa dự án ${esc(p.title)}" title="${canDelete?'Xóa dự án':esc(deleteUpdateMessage)}" ${canDelete?'':'disabled'}>Xóa</button></div>`).join('')||'<p class="helper" style="padding:0 14px">Chưa có dự án</p>')+(!canDelete?`<p class="helper" style="padding:0 14px">${esc(deleteUpdateMessage)}</p>`:'');
+}
+async function deleteProject(id){
+  if(!S.capabilities?.includes('delete_project'))throw new Error(deleteUpdateMessage);
+  const project=S.projects.find(p=>p.id===id);if(!project)return;
+  if(!window.confirm(`Xóa dự án “${project.title}”? Tác vụ đang chạy của dự án này sẽ bị dừng. Dữ liệu đã lưu vẫn được giữ dự phòng.`))return;
+  await api(`/api/projects/${id}`,{method:'DELETE'});
+  S.projects=await api('/api/projects');
+  if(S.project?.id===id){
+    S.project=null;S.dirty=false;
+    localStorage.removeItem('frame-project');
+    if(S.projects.length)await openProject(S.projects[0].id);else await newProject();
+  }
+  renderRecent();toast('Đã xóa dự án');
+}
 function showTab(tab){ S.tab=tab;for(const node of document.querySelectorAll('[data-tab]')){const on=node.dataset.tab===tab;node.classList.toggle('active',on);node.setAttribute('aria-selected',on);}for(const t of ['script','audio','output'])$(`tab-${t}`).hidden=t!==tab; }
 function showPage(page){
   S.page=page;for(const p of ['studio','assetgen','library','history','settings'])$(`page-${p}`).hidden=p!==page;
@@ -201,10 +223,11 @@ function updateProjectStatus(){
   $('export-asset').disabled=isBusy;renderReferences();
 }
 async function poll(){
-  if(!S.project)return;
+  if(!S.project||S.shutdownRequested)return;
   try{
     const id=S.project.id,wasState=S.project.state,wasJob=S.project.job?.state;
     const fresh=await api(`/api/projects/${id}`);
+    if(S.shutdownRequested)return;
     if(S.project?.id!==id)return;
     if((wasState==='planning'&&fresh.state!=='planning')||wasState==='exporting'&&fresh.state!=='exporting'){
       setForm(fresh);await loadLibrary();if(fresh.state==='ready')toast(wasState==='exporting'?'Asset đã được lưu vào thư viện':fresh.job?.mode==='video'?'Đã dựng cảnh, đang tạo video.':'Cảnh đã sẵn sàng.');
@@ -277,7 +300,9 @@ $('delete-elevenlabs-key').onclick=safe(async()=>{
 async function boot(){
   await preferences.load();
   showElevenlabsStatus(await api('/api/credentials/elevenlabs'));
-  const data=await api('/api/bootstrap');Object.assign(S,{assets:data.assets,projects:data.projects,settings:data.settings,voices:data.voices});
+  const data=await api('/api/bootstrap');Object.assign(S,{assets:data.assets,projects:data.projects,settings:data.settings,voices:data.voices,capabilities:data.capabilities||[]});
+  $('shutdown-server').disabled=!S.capabilities.includes('shutdown_server');
+  $('shutdown-server').title=S.capabilities.includes('shutdown_server')?'Tắt Studio và các tác vụ đang chạy':'Cần khởi động lại server một lần để bật nút Tắt server';
   $('connection-dot').classList.toggle('ready',data.blender_ready);$('connection-label').textContent=data.blender_ready?'Blender sẵn sàng':'Blender chưa sẵn sàng';
   $('health-cards').innerHTML=`<div class="health-card">Blender<small>${data.blender_ready?'Sẵn sàng render':esc(data.blender_error)}</small></div><div class="health-card">Codex CLI<small>${data.codex_available?'Đã tìm thấy CLI trên máy':'Chưa tìm thấy — hãy cài Codex CLI'}</small></div>`;
   $('voice-id').innerHTML=data.voices.map(v=>`<option value="${esc(v.id)}" ${v.disabled?'disabled':''}>${[v.name,v.disabled?(v.status==='verification'?'Chờ xác minh':'Chưa clone'):v.language,v.gender].filter(Boolean).map(esc).join(' · ')}</option>`).join('');
@@ -295,10 +320,54 @@ async function boot(){
 for(const id of fields){$(id).addEventListener('input',()=>{markDirty();updateMetrics();if(generationFields.includes(id))updateGenerationSettings();if(['music','voice-file','voice-id'].includes(id))updateAudio();});}
 $('scene-json').addEventListener('input',markDirty);
 for(const id of ['aspect','resolution'])$(id).addEventListener('change',()=>{if(id==='aspect'&&$('resolution').value==='custom')$('resolution').value='draft';markDirty();updateMetrics();});
-$('new-project').onclick=safe(()=>newProject());
+$('new-project').onclick=()=>{
+  $('new-project-name').value='';$('new-project-dialog').showModal();$('new-project-name').focus();
+};
+$('new-project-form').addEventListener('submit',safe(async event=>{
+  event.preventDefault();
+  const field=$('new-project-name'),title=field.value.trim();
+  if(!title){field.setCustomValidity('Nhập tên dự án');field.reportValidity();return;}
+  const button=$('confirm-new-project');button.disabled=true;
+  try{await newProject(undefined,title);$('new-project-dialog').close();}finally{button.disabled=false;}
+}));
+$('new-project-name').addEventListener('input',event=>event.target.setCustomValidity(''));
+$('cancel-new-project').onclick=()=>$('new-project-dialog').close();
+$('app-stopped').addEventListener('cancel',event=>event.preventDefault());
+$('shutdown-server').onclick=safe(async()=>{
+  if(!S.capabilities?.includes('shutdown_server'))return;
+  if(!window.confirm('Tắt hoàn toàn server Studio? Mọi tác vụ đang chạy sẽ bị ngắt. Dự án, checkpoint và khung hình đã lưu vẫn còn.'))return;
+  const button=$('shutdown-server');button.disabled=true;
+  try{
+    if(S.dirty&&!busy())await saveDraft();
+    await preferences.flush();
+    await api('/api/server/shutdown',{method:'POST',body:{confirm:true}});
+    S.shutdownRequested=true;clearInterval(S.poll);S.poll=null;
+    $('connection-dot').classList.remove('ready');
+    $('connection-label').textContent='Đang tắt server';
+    button.textContent='Đang tắt…';
+    $('app-stopped').showModal();
+  }catch(error){button.disabled=false;throw error;}
+});
 $('save-project').onclick=safe(async()=>{await saveDraft();toast('Dự án đã được lưu');});
 $('resume-generation').onclick=safe(async()=>{setForm(await api(`/api/projects/${S.project.id}/plan`,{method:'POST',body:{auto_render:true}}));});
 $('generate').onclick=safe(async()=>{await saveDraft();setForm(await api(`/api/projects/${S.project.id}/plan`,{method:'POST',body:{auto_render:true}}));});
+$('copy-local-prompt').onclick=safe(async()=>{
+  const result=await api('/api/local-video/context',{method:'POST',body:{query:$('prompt').value}});
+  await navigator.clipboard.writeText(result.prompt);
+  toast('Đã sao chép prompt, schema và asset hiện có. Gửi kèm kịch bản cho ChatGPT.');
+});
+$('load-local-demo').onclick=safe(async()=>{
+  if(busy())return;
+  const document=await api('/api/local-video/context');
+  await newProject();
+  $('generation-workflow').value='local';
+  $('prompt').value=JSON.stringify(document,null,2);
+  $('scene-json').value='';
+  S.voiceMode='none';
+  markDirty();updateAudio();updateGenerationSettings();updateMetrics();
+  await saveDraft();
+  toast('Đã nạp mẫu tủ lạnh vào dự án mới. Bấm Tạo video để thử local.');
+});
 $('pause-render').onclick=safe(async()=>{
   if(S.controlPending)return;
   const id=S.project.id, action=S.project.state==='paused'||['pausing','paused'].includes(S.project.job?.state)?'resume':'pause';
@@ -334,7 +403,7 @@ $('file-input').onchange=safe(async()=>{
   finally{$('file-input').value='';}
 });
 $('import-script').onclick=()=>$('script-file-input').click();
-$('script-file-input').onchange=safe(async()=>{const file=$('script-file-input').files[0];if(!file)return;if(file.size>200000)throw new Error('Kịch bản tối đa 200 KB');$('prompt').value=await file.text();markDirty();updateMetrics();$('script-file-input').value='';});
+$('script-file-input').onchange=safe(async()=>{const file=$('script-file-input').files[0];if(!file)return;if(file.size>1000000)throw new Error('Kịch bản tối đa 1 MB');$('prompt').value=await file.text();if(file.name.toLowerCase().endsWith('.json'))$('generation-workflow').value='local';markDirty();updateGenerationSettings();updateMetrics();$('script-file-input').value='';});
 $('preview-voice').onclick=safe(async()=>{
   const button=$('preview-voice');button.disabled=true;
   try{toast('Đang tạo đoạn nghe thử…');const result=await api('/api/voice-preview',{method:'POST',body:{voice:$('voice-id').value,rate:Number($('rate').value),text:$('narration').value||'Xin chào! Đây là giọng đọc cho video của bạn.'}});$('tts-player').src=assetURL(result.path);$('tts-player').hidden=false;await $('tts-player').play();}finally{button.disabled=false;}
@@ -355,7 +424,8 @@ $('confirm-export').onclick=safe(async()=>{
   $('export-dialog').close();S.project=await api(`/api/projects/${S.project.id}`);updateProjectStatus();
 });
 document.addEventListener('click',safe(async event=>{
-  const el=event.target.closest('[data-page],[data-go],[data-tab],[data-project],[data-template],[data-voice],[data-remove-ref],[data-kind],[data-use-ref],[data-import-job]');if(!el)return;
+  const el=event.target.closest('[data-page],[data-go],[data-tab],[data-project],[data-delete-project],[data-template],[data-voice],[data-remove-ref],[data-kind],[data-use-ref],[data-import-job]');if(!el)return;
+  if(el.dataset.deleteProject){await deleteProject(el.dataset.deleteProject);return;}
   if(el.dataset.page||el.dataset.go){showPage(el.dataset.page||el.dataset.go);return;}
   if(el.dataset.tab){showTab(el.dataset.tab);return;}
   if(el.dataset.project){await openProject(el.dataset.project);localStorage.setItem('frame-project',el.dataset.project);return;}

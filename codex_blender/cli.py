@@ -16,6 +16,9 @@ def main():
     render = subs.add_parser("render", help="Render a scene JSON file")
     render.add_argument("scene")
     render.add_argument("--mode", choices=["preview", "video"], default="preview")
+    local = subs.add_parser('local-video', help='Validate and render local-video-v1 JSON without Codex')
+    local.add_argument('document')
+    local.add_argument('--mode', choices=['preview', 'video'], default='preview')
     status_parser = subs.add_parser("status", help="Check an existing render job")
     status_parser.add_argument("job_id")
     assets=subs.add_parser('library',help='Search, build, validate or compose reusable assets')
@@ -45,6 +48,22 @@ def main():
         if args.command == "studio":
             from .webapp import main as studio
             studio(args.port)
+            return
+        if args.command == 'local-video':
+            from pathlib import Path
+            from .studio import create_project, read_project, plan_scene
+            from .local_video import compile_document
+            from .config import assets_dir
+            from .preferences import new_draft
+            draft = new_draft({'generation_workflow':'local', 'voice_mode':'none',
+                               'prompt':Path(args.document).read_text(encoding='utf-8')})
+            compile_document(draft.prompt, assets_dir(), draft)
+            project = create_project(draft)
+            plan_scene(project['id'], draft, assets_dir(), auto_render=True, render_mode=args.mode)
+            result = read_project(project['id'])
+            print(json.dumps(result, ensure_ascii=True, indent=2))
+            if result['state'] == 'error':
+                sys.exit(1)
             return
         if args.command == "serve":
             from .server import main as serve

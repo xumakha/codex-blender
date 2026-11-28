@@ -18,7 +18,7 @@ from .planning import signature, object_names, prompt_contract
 from .config import ROOT, DATA, OUTPUTS, assets_dir, asset_path, validate_assets, blender_command, ModelAssetError
 from .jobs import write_json, submit, status, job_path, retry, control
 from .library import catalog
-from .process_control import checkpoint, ProcessPaused
+from .process_control import checkpoint, ProcessPaused, ProjectDeleted, stop_project_processes
 from .progress import update as progress
 
 POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio")
@@ -27,12 +27,12 @@ LOCK = threading.RLock()
 
 class Draft(Model):
     title: str = Field(default="Video mới", max_length=200)
-    prompt: str = Field(default="", max_length=70002)
+    prompt: str = Field(default="", max_length=1000000)
     script: str = Field(default="", max_length=50000)
     style: str = Field(default="", max_length=3000)
     references: list[str] = Field(default_factory=list, max_length=4)
     selected_assets: list[str] = Field(default_factory=list, max_length=40)
-    generation_workflow: Literal['prepared', 'direct'] = 'prepared'
+    generation_workflow: Literal['prepared', 'direct', 'local'] = 'prepared'
     asset_generation_mode: Literal['auto', 'full_ai', 'library_first'] = 'auto'
     cache_reusable_assets: bool = True
     auto_repair: bool = True
@@ -73,6 +73,8 @@ def project_path(pid):
     if not re.fullmatch(r"[0-9a-f]{32}", pid):
         raise ValueError("Mã dự án không hợp lệ")
     path = DATA / "projects" / pid
+    if (path / '.deleted').exists() or (DATA/'deleted-projects'/pid/'.deleted').exists():
+        raise ProjectDeleted('Dự án đã được xóa')
     if not (path / "project.json").exists():
         raise ValueError("Không tìm thấy dự án")
     return path
@@ -154,6 +156,47 @@ def ensure_idle(project):
         raise ValueError("Dự án đang xử lý. Hãy chờ tác vụ hiện tại hoàn tất.")
 
 
+def delete_project(pid):
+    """Remove a project from Studio while retaining its checkpoints and render files."""
+    with LOCK:
+        source = project_path(pid).resolve()
+        project_root = (DATA / 'projects').resolve()
+        archive = (DATA / 'deleted-projects').resolve()
+        target = archive / pid
+        if source.parent != project_root or archive.parent != DATA.resolve() or target.exists():
+            raise ValueError('Không thể xóa dự án tại đường dẫn này')
+        project = json.loads((source/'project.json').read_text(encoding='utf-8'))
+        job_ids = list(dict.fromkeys([*project.get('jobs',[]), *([project['current_job']] if project.get('current_job') else [])]))
+        # Imported render results can be referenced by more than one project.
+        shared_jobs = set()
+        for entry in project_root.glob('*/project.json'):
+            if entry.parent == source or (entry.parent/'.deleted').exists():
+                continue
+            try:
+                other = json.loads(entry.read_text(encoding='utf-8'))
+                shared_jobs.update(other.get('jobs',[]))
+                if other.get('current_job'):shared_jobs.add(other['current_job'])
+            except (OSError, ValueError):
+                continue
+        job_ids = [jid for jid in job_ids if jid not in shared_jobs]
+        # Hide and cancel first: background threads must never publish after deletion.
+        (source/'.deleted').touch()
+        for jid in job_ids:
+            try:
+                (job_path(jid)/'.cancelled').touch()
+            except (ValueError, OSError):
+                continue
+        stop_project_processes(source, job_ids)
+        archive.mkdir(exist_ok=True)
+        try:
+            source.rename(target)
+        except PermissionError:
+            # Windows may still hold a planner log open. The tombstone keeps the
+            # project deleted and its files intact until those handles close.
+            pass
+    return {'deleted': pid}
+
+
 def strict_schema(schema):
     """Codex structured output requires all object fields, nullable for optional values."""
     if isinstance(schema, dict):
@@ -192,9 +235,12 @@ def planner_mcp_overrides():
 
 
 def plan_scene(pid, draft, root, auto_render=False, render_mode="video"):
-    from .director import plan_project, plan_direct_project
     try:
-        compiler = plan_direct_project if draft.generation_workflow == 'direct' or draft.asset_generation_mode == 'full_ai' else plan_project
+        if draft.generation_workflow == 'local':
+            from .local_video import plan_project as compiler
+        else:
+            from .director import plan_project, plan_direct_project
+            compiler = plan_direct_project if draft.asset_generation_mode == 'full_ai' else plan_project
         compiler(pid, draft, root, auto_render, render_mode)
     except ProcessPaused:
         pass
@@ -267,6 +313,13 @@ def scene_for_render(draft):
     scene.speech_enabled=draft.voice_mode=='auto'
     scene.voice_audio=draft.voice_file if draft.voice_mode=='upload' else None
     scene.voice_volume=draft.voice_volume;scene.duck_music=draft.duck_music
+    if draft.generation_workflow == 'local':
+        scene.samples = draft.samples
+        scene.font = draft.font or scene.font
+        if draft.music:
+            scene.music = draft.music
+        scene.music_volume = draft.music_volume
+        return SceneSpec.model_validate(scene.model_dump())
     if scene.shots:
         # The compiled screenplay owns its timing, composition and audio.
         scene.samples = draft.samples

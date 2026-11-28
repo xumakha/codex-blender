@@ -208,3 +208,17 @@ See [PROCEDURAL_ASSETS.md](PROCEDURAL_ASSETS.md) for the reusable Blender librar
 New and existing drafts default to `generation_workflow=prepared`: search the current library, assemble reusable parts, generate only missing assets, then stage shots with editable recipes and motion pivots. Completed validated assemblies remain reusable when the library grows.
 
 The Assets settings also offer `generation_workflow=direct`, retaining GitHub's hybrid shot generation, rendered preview review and repair checkpoints. `full_ai` selects this direct compiler. Both workflows retain voice modes, karaoke captions, pause/resume and existing render frames. Switching workflow invalidates scene planning without deleting the earlier results.
+
+### Video từ ChatGPT JSON, không gọi Codex
+
+Trong **Chế độ tạo Assets → Quy trình**, chọn **JSON local — không gọi Codex**. Nhấn **Sao chép prompt cho ChatGPT** để lấy hướng dẫn, schema và danh sách asset liên quan từ thư viện hiện tại. Gửi cùng kịch bản cho ChatGPT; dán JSON trả về vào ô Prompt tổng rồi nhấn **Tạo video**. File `.json` cũng có thể nhập bằng nút nhập kịch bản. Nút **Nạp mẫu tủ lạnh local** tạo một dự án mới, dùng model tủ lạnh hiện có và chọn Không voice để thử ngay, không sửa dự án đang mở.
+
+Định dạng là `{"format":"local-video-v1","scene":{...}}`. Tool kiểm tra schema, thời gian, hierarchy, đường dẫn, scale và chặn `mesh.program` trước khi xử lý hình học. Khi sai dữ liệu hoặc thiếu model, tool báo lỗi, không chuyển sang Codex. Thư viện được đọc lại mỗi lần kiểm tra. Có thể lắp vật thể chưa có từ các bộ phận, primitive và keyframe khai báo cụ thể; tool không tự hiểu tên hành động hay tạo model chỉ từ tên gọi. File hướng dẫn gốc: `codex_blender/local_video_prompt.txt`.
+
+Giữ các chế độ voice hiện có. Chọn Không voice hoặc file thu sẵn để chạy offline; auto/TTS có thể gọi dịch vụ giọng đọc và có chi phí riêng tùy nhà cung cấp. Lời đọc và thời lượng cần khớp; JSON không tự tạo timing từ chính xác khi chưa có dữ liệu âm thanh. Mẫu tủ lạnh chỉ là video xoay model để kiểm tra pipeline, chưa phải toàn bộ video giáo dục 10 cảnh.
+
+```powershell
+.\.venv\Scripts\python.exe -m codex_blender.cli local-video examples/local-fridge.json --mode preview
+```
+
+Lệnh này tạo dự án local và job render mới, dùng thiết lập đầu ra đã lưu cho các trường JSON bỏ trống. Có thể theo dõi job trong Studio. Kiểm tra đầy đủ bằng `scripts/qa_local_video.py` (MP4 thật, không gọi AI), `scripts/qa_local_video_ui.py` (giao diện trên dữ liệu tách biệt) và `tests/test_local_video.py`.

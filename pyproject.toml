@@ -16,4 +16,4 @@ codex-blender = "codex_blender.cli:main"
 include = ["codex_blender*"]
 
 [tool.setuptools.package-data]
-codex_blender = ["web/*"]
+codex_blender = ["web/*", "local_video_prompt.txt"]

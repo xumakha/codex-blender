@@ -40,6 +40,9 @@ class AutonomousVideoTests(unittest.TestCase):
         self.root.mkdir()
         self.enterContext(patch.object(studio, 'DATA', work / 'data'))
         self.enterContext(patch.object(director, 'blender_command', return_value=['blender']))
+        # Exercise the legacy direct compiler explicitly; Studio routes normal videos
+        # through asset preparation before staging shots.
+        self.enterContext(patch.object(director, 'plan_project', side_effect=director.plan_direct_project))
         self.enterContext(patch('codex_blender.fonts.ensure_font', side_effect=ValueError('No font')))
 
     def build(self, planner, reviewer=None, **settings):

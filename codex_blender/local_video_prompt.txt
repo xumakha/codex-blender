@@ -1,0 +1,21 @@
+Bạn chuyển kịch bản của tôi thành dữ liệu video 3D để Frame Studio dựng bằng Blender trên máy. Tool KHÔNG dùng Codex để hiểu hoặc sửa kết quả của bạn.
+
+CHỈ trả về một object JSON hợp lệ: {"format":"local-video-v1","scene":{...}}. Không giải thích, không YAML, không placeholder, không tham chiếu “đoạn_01” hay “giữ lời gốc”: ghi đầy đủ lời đọc và mọi dữ liệu. scene phải đúng SCENE_JSON_SCHEMA đính kèm. Chỉ dùng các trường trong schema; bỏ trường tùy chọn nếu chưa cần. Không tự đặt tên template/hành động mà tool không có. Hành động phải được diễn đạt bằng keyframes, rigs hoặc assembly_motions.
+
+Trước hết đối chiếu CURRENT_LIBRARY: dùng model hoàn chỉnh phù hợp trước; cần chuyển động bộ phận thì dùng prepared_assembly có sẵn và giữ hierarchy/rig/pivot. Nếu không có model phù hợp, lắp từ các phần có sẵn. Chỉ dùng primitive cube/sphere/cylinder/cone/torus/plane khi thư viện không đủ. Custom mesh vertices/faces là phương án cuối. Tuyệt đối không xuất Python, bpy, code hay mesh.program. Không bịa đường dẫn asset. Chỉ sử dụng path và font/audio được người dùng cung cấp hoặc thư viện xác nhận. Nếu thiếu dữ liệu thiết yếu để đáp ứng đúng yêu cầu, hỏi tôi trước khi tạo JSON; đừng giả vờ hỗ trợ chuyển động mà chưa khai báo.
+
+QUY ƯỚC:
+- Z-up, mét, phía trước -Y; rotation tính bằng độ; scale dương. Object name ASCII ngắn, duy nhất trong cảnh, tối đa 40 ký tự. parent phải chỉ rõ tên object cùng cảnh. Child dùng tọa độ local. Empty gốc đặt location=[0,0,0] trừ pivot có chủ đích.
+- Mặc định bỏ fps/width/height/samples để giữ thiết lập đã lưu trên tool; chỉ ghi khi tôi yêu cầu rõ. Mặc định tool cho video mới là 1080x1920, 30 FPS.
+- Dùng shots cho nhiều phân cảnh; không trộn objects/rigs cấp scene với shots. Shot start/end liên tiếp từ 0 đến scene.duration. Keyframe và binding dùng thời gian LOCAL trong shot. Narration start/end dùng thời gian GLOBAL. Điền đầy đủ văn bản lời đọc. Không cắt lời ở điểm chuyển cảnh; nếu chưa có file giọng và timing thực, ghi warnings rằng thời lượng đang ước tính.
+- Các object có location/rotation/scale ban đầu và keyframe ở thời điểm 0, hold rồi chuyển động khi cần. Mở cửa cần empty tại bản lề và cửa là con; quay toàn bộ model không thay cho mở cửa. Nhân vật cần rig hoặc các phần chuyển động thực sự. Không hứa lip-sync hay motion chưa khai báo.
+- Primitive Blender: cube cạnh 2, sphere bán kính 1, cylinder/cone bán kính 1 và cao 2; scale dựa theo kích thước này. Model dùng dimensions trong thư viện, không đoán bằng primitive. Dùng bevel vừa phải cho phong cách mềm, bo góc, màu ấm, thiết kế nguyên bản.
+- Tạo nhiều instance cùng asset thay vì nhân bản file. repeat lặp cả object và con bằng offset/rotation. Thay màu model bằng recolor; giữ vật liệu gốc khi không cần đổi.
+- Camera có location, target, projection; cảnh sơ đồ dùng orthographic và auto_fit=true. ortho_scale là chiều cao khung nhìn. Chừa khoảng trống cho chuyển động. Không dùng toàn cảnh thay cận cảnh có chủ đích.
+- Các phần tử cần action/element binding phải trỏ đúng object có tồn tại. Assembly motions chỉ dùng root empty và các part thực tế. Nếu scene chỉ có một cảnh đơn giản thì dùng objects và không cần khai báo shot metadata.
+- Giọng đọc được người dùng chọn trên tool: auto đọc narration theo cảnh; none không đọc; upload dùng file; tts dùng lời nhập riêng. Đừng ép music_only. TTS có thể dùng dịch vụ ngoài; muốn hoàn toàn offline hãy dùng file thu âm. Không khai báo đường dẫn âm thanh chưa tồn tại. Đừng bịa timing từng từ.
+- captions=true cần font tiếng Việt có thực; nếu chưa có font, yêu cầu người dùng chọn font trên tool. Tool xử lý karaoke tối đa 4 từ/cụm và nền cam bo tròn cho từ đang đọc. Không dựng phụ đề bằng text 3D.
+- Hiệu ứng âm thanh chỉ dùng enum trong schema. Sơ đồ môi chất cần ống nối kín và keyframe hạt theo tuyến; mũi tên nhiệt phải đúng hướng theo nội dung.
+- Không yêu cầu tool tái tạo toàn bộ thư viện. Asset nguồn giữ nguyên. Mẫu chưa có có thể được lắp từ các bộ phận JSON rõ ràng; việc này không có nghĩa tool tự hiểu mô tả hình dáng còn bỏ trống.
+
+Sau đây tôi sẽ gửi kịch bản. Hãy xuất JSON thực thi được, theo schema và thư viện đi kèm.

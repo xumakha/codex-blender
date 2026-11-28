@@ -13,6 +13,26 @@ from .config import DATA, ROOT, source_revision
 URL="http://127.0.0.1:8765"
 
 
+class StudioBusy(RuntimeError):
+    """A running workflow requires the current server to remain alive."""
+
+
+def project_is_running(project):
+    if project.get('state') not in {'planning', 'preparing_audio', 'exporting'}:
+        return False
+    owner = project.get('planning_owner') if project.get('state') == 'planning' else None
+    if not owner:
+        # Older projects may not record an owner; avoid interrupting live work.
+        return True
+    try:
+        process = psutil.Process(owner['pid'])
+        return process.is_running() and abs(process.create_time() - owner['created']) < 1
+    except psutil.NoSuchProcess:
+        return False
+    except (psutil.AccessDenied, KeyError, TypeError, ValueError):
+        return True
+
+
 def server_info():
     try:
         with urllib.request.urlopen(URL+"/api/bootstrap",timeout=2) as response:
@@ -30,9 +50,14 @@ def ready(revision=None):
 def stop_stale_server():
     """Restart only verified Studio processes belonging to this workspace."""
     for path in (DATA/'projects').glob('*/project.json'):
-        project = json.loads(path.read_text(encoding='utf-8'))
-        if project.get('state') in {'planning','preparing_audio','exporting'}:
-            raise RuntimeError('Studio có bản cập nhật. Chờ tác vụ đang xử lý hoàn tất rồi chạy lại start-studio.cmd.')
+        if (path.parent/'.deleted').exists():
+            continue
+        try:
+            project = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if project_is_running(project):
+            raise StudioBusy('Studio đang xử lý tác vụ; giữ server hiện tại để bảo toàn tiến trình.')
     try:
         # Windows venv launchers spawn a child Python that owns the socket.
         # A failed retry may also have replaced server.pid with an exited PID.
@@ -71,7 +96,14 @@ def main():
     info = server_info()
     if info and info.get('server_revision') != revision:
         print('Updating Frame Studio server...')
-        stop_stale_server()
+        try:
+            stop_stale_server()
+        except StudioBusy:
+            print('Studio is processing a task. Opening the current server; update deferred.')
+            print('After the task finishes, run start-studio.cmd again to apply the update.')
+            print('Frame Studio: '+URL)
+            webbrowser.open(URL)
+            return
     if not ready(revision):
         flags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0
         with (DATA/"server.log").open("a",encoding="utf-8") as log:

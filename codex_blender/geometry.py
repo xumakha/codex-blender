@@ -58,6 +58,32 @@ def descendants(objects, roots):
         names = expanded
 
 
+def element_ownership(objects, bindings):
+    """Nearest explicit element binding owns a node, independently of motion parents."""
+    parents = {obj['name']:obj.get('parent') for obj in objects}
+    roots = {}
+    result = {binding.element_id:set() for binding in bindings}
+    for binding in bindings:
+        for name in binding.objects:
+            if name not in parents:
+                raise ValueError(f'{binding.element_id}: binding references unknown object {name}')
+            if name in roots and roots[name] != binding.element_id:
+                raise ValueError(f'{name}: object explicitly bound to multiple elements')
+            roots[name] = binding.element_id
+    for name in parents:
+        node = name
+        visited = set()
+        while node is not None:
+            if node in visited:
+                raise ValueError('Geometry hierarchy contains a cycle')
+            visited.add(node)
+            if node in roots:
+                result[roots[node]].add(name)
+                break
+            node = parents.get(node)
+    return result
+
+
 def recipe_instances(templates, roots, parts=False):
     """Count visible modeled parts, including repeated groups and descendants."""
     expanded = expand_objects(templates)

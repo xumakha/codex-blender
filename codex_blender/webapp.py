@@ -18,11 +18,13 @@ from starlette.responses import JSONResponse, FileResponse
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.background import BackgroundTask
 
 from .config import ROOT, OUTPUTS, assets_dir, asset_path, blender_command, codex_command, source_revision
 from .models import SceneSpec
 from .jobs import status, job_path
 from . import studio, library
+from .server_control import schedule_shutdown
 from .audio import VOICES, voice_options, synthesize
 
 SERVER_REVISION = source_revision()
@@ -79,7 +81,13 @@ async def bootstrap(request):
         command, error = None, str(exc)
     return JSONResponse({"application": "frame-studio", "server_revision": SERVER_REVISION, "settings": library.settings(), "assets": library.catalog(), "projects": studio.projects(),
                          "voices": voice_options(), "blender_ready": bool(command), "blender_error": error,
-                         "codex_available": codex_available})
+                         "codex_available": codex_available, "capabilities": ["delete_project", "shutdown_server"]})
+
+
+async def shutdown_server(request):
+    if (await request.json()).get('confirm') is not True:
+        raise ValueError('Cần xác nhận tắt server và ngắt các tác vụ đang chạy')
+    return JSONResponse({'state': 'stopping'}, background=BackgroundTask(schedule_shutdown))
 
 
 async def list_library(request):
@@ -147,6 +155,8 @@ async def user_preferences(request):
 
 async def project_detail(request):
     pid = request.path_params["pid"]
+    if request.method == 'DELETE':
+        return JSONResponse(studio.delete_project(pid))
     if request.method == "GET":
         return JSONResponse(studio.read_project(pid))
     project = studio.read_project(pid)
@@ -158,6 +168,16 @@ async def project_detail(request):
 async def plan(request):
     body = await request.json()
     return JSONResponse(studio.start_plan(request.path_params["pid"], auto_render=body.get("auto_render") is True))
+
+
+async def local_video_context(request):
+    from .local_video import generator_prompt, demo
+    root = assets_dir()
+    if request.method == 'POST':
+        body = await request.json()
+        query = str(body.get('query', ''))[:70002]
+        return JSONResponse({'prompt': await run_in_threadpool(generator_prompt, root, query)})
+    return JSONResponse(await run_in_threadpool(demo, root))
 
 
 async def render(request):
@@ -319,6 +339,8 @@ async def resume_process(request):
 @asynccontextmanager
 async def lifespan(app):
     for p in (studio.DATA / "projects").glob("*/project.json"):
+        if (p.parent/'.deleted').exists():
+            continue
         data = json.loads(p.read_text(encoding="utf-8"))
         if data.get("state") in {"planning", "preparing_audio", "exporting"}:
             extra = {'asset_stage':'failed'} if data.get('kind') == 'asset-generation' else {}
@@ -327,6 +349,7 @@ async def lifespan(app):
 
 
 routes=[Route("/api/preferences",user_preferences,methods=["GET","POST"]),Route("/api/bootstrap",bootstrap),Route("/api/library",list_library),Route("/api/projects",project_collection,methods=["GET","POST"]),
+    Route('/api/server/shutdown',shutdown_server,methods=['POST']),
     Route('/api/processes',processes),
     Route('/api/asset-registry',asset_registry,methods=['GET','POST']),
     Route('/api/processes/{pid}/resume',resume_process,methods=['POST']),
@@ -335,8 +358,9 @@ routes=[Route("/api/preferences",user_preferences,methods=["GET","POST"]),Route(
     Route('/api/asset-generations/{pid}/resume',resume_asset_generation,methods=['POST']),
     Route('/api/asset-generations/{pid}/files/{name}',asset_generation_artifact),
     Route('/api/asset-generations/{pid}/items/{item_id}/files/{name}',asset_generation_artifact),
+    Route('/api/local-video/context', local_video_context, methods=['GET', 'POST']),
     Route("/api/projects/{pid}/control/{action}",control_render,methods=["POST"]),
-    Route("/api/projects/{pid}",project_detail,methods=["GET","PUT"]),Route("/api/projects/{pid}/plan",plan,methods=["POST"]),
+    Route("/api/projects/{pid}",project_detail,methods=["GET","PUT","DELETE"]),Route("/api/projects/{pid}/plan",plan,methods=["POST"]),
     Route("/api/projects/{pid}/render",render,methods=["POST"]),Route("/api/projects/{pid}/retry",retry_render,methods=["POST"]),Route("/api/projects/{pid}/export",export,methods=["POST"]),
     Route("/api/voice-preview",voice_preview,methods=["POST"]),Route("/api/uploads",uploads,methods=["POST"]),
     Route("/api/credentials/elevenlabs",elevenlabs_credentials,methods=["GET","POST","DELETE"]),

@@ -2,7 +2,7 @@
 import hashlib
 import json
 import re
-from .geometry import expand_objects, descendants, recipe_instances
+from .geometry import expand_objects, descendants, recipe_instances, element_ownership
 
 DIRECTOR_REVISION = 9
 
@@ -110,13 +110,12 @@ def check_elements(brief, design):
     bindings = {binding.element_id:binding for binding in design.element_bindings}
     if len(requirements)!=len(physical_elements) or len(bindings)!=len(design.element_bindings) or set(bindings)!=set(requirements):
         raise ValueError(f'Cảnh {brief.title}: mỗi yếu tố trong prompt cần một đối chiếu mô hình riêng')
-    element_objects = {}
+    element_objects = element_ownership(templates, design.element_bindings)
     for identifier, element in requirements.items():
         binding = bindings[identifier]
         references = set(binding.objects) | {name for part in binding.parts for name in part.objects}
         if not references <= names:
             raise ValueError(f'{element.label}: mô hình tham chiếu đối tượng không tồn tại')
-        element_objects[identifier] = descendants(templates,binding.objects)
         if element.rigged and not any(rig.root in element_objects[identifier]
                 and any(bone.objects for bone in rig.bones) for rig in design.rigs):
             raise ValueError(f'{element.label}: cần rig xương thật với geometry gắn vào bone')

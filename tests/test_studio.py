@@ -49,6 +49,79 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(saved.status_code,200)
         self.assertEqual(self.client.get('/api/projects/'+p['id']).json()['draft']['title'],'Dự án kiểm thử')
 
+    def test_shutdown_requires_confirmation_and_acknowledges_before_stopping(self):
+        with patch('codex_blender.webapp.schedule_shutdown') as stop:
+            self.assertIn('shutdown_server',self.client.get('/api/bootstrap').json()['capabilities'])
+            self.assertEqual(self.client.get('/api/server/shutdown').status_code,404)
+            self.assertEqual(self.client.post('/api/server/shutdown',json={}).status_code,400)
+            self.assertEqual(self.client.post('/api/server/shutdown',json={'confirm':True},headers={'X-Studio-Request':''}).status_code,403)
+            stop.assert_not_called()
+            response=self.client.post('/api/server/shutdown',json={'confirm':True})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json(),{'state':'stopping'})
+            stop.assert_called_once_with()
+
+    def test_delete_project_removes_listing_and_preserves_saved_files(self):
+        self.assertIn('delete_project',self.client.get('/api/bootstrap').json()['capabilities'])
+        first=studio.create_project(studio.Draft(title='Delete me'))
+        other=studio.create_project(studio.Draft(title='Keep me'))
+        path=studio.project_path(first['id'])
+        (path/'checkpoint.json').write_text('saved progress')
+        response=self.client.delete('/api/projects/'+first['id'])
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json(),{'deleted':first['id']})
+        self.assertEqual([p['id'] for p in self.client.get('/api/projects').json()],[other['id']])
+        self.assertFalse(path.exists())
+        self.assertEqual((self.data/'deleted-projects'/first['id']/'checkpoint.json').read_text(),'saved progress')
+        self.assertEqual(self.client.delete('/api/projects/'+first['id']).status_code,400)
+        self.assertEqual(self.client.delete('/api/projects/invalid').status_code,400)
+
+    def test_delete_allows_active_paused_and_failed_projects(self):
+        for state in ('planning','preparing_audio','exporting','paused'):
+            project=studio.create_project()
+            studio.save_project(project['id'],state=state)
+            with patch.object(studio,'stop_project_processes') as stop:
+                response=self.client.delete('/api/projects/'+project['id'])
+            self.assertEqual(response.status_code,200,response.text)
+            stop.assert_called_once()
+            with self.assertRaises(studio.ProjectDeleted):
+                studio.checkpoint(project['id'])
+        for state in ('queued','rendering','encoding','pausing','paused'):
+            project=studio.create_project()
+            studio.save_project(project['id'],state='ready',current_job='f'*32)
+            with patch.object(studio,'status',return_value={'state':state}), \
+                 patch.object(studio,'stop_project_processes') as stop:
+                self.assertEqual(self.client.delete('/api/projects/'+project['id']).status_code,200)
+            self.assertEqual(stop.call_args.args[1],['f'*32])
+
+    def test_deleted_project_cannot_publish_or_restart_and_shared_jobs_are_preserved(self):
+        project=studio.create_project()
+        other=studio.create_project()
+        for item in (project,other):
+            studio.save_project(item['id'],current_job='f'*32,jobs=['f'*32])
+        with patch.object(studio,'stop_project_processes') as stop:
+            studio.delete_project(project['id'])
+        self.assertEqual(stop.call_args.args[1],[])
+        with self.assertRaises(studio.ProjectDeleted):
+            studio.save_project(project['id'],state='ready')
+        with self.assertRaises(studio.ProjectDeleted):
+            studio.start_plan(project['id'])
+
+    def test_delete_survives_windows_open_file_handles(self):
+        project=studio.create_project()
+        path=studio.project_path(project['id'])
+        with patch.object(Path,'rename',side_effect=PermissionError('Open log')), \
+             patch.object(studio,'stop_project_processes'):
+            studio.delete_project(project['id'])
+        self.assertTrue(path.exists())
+        self.assertEqual(studio.projects(),[])
+        with self.assertRaises(studio.ProjectDeleted):studio.checkpoint(project['id'])
+
+    def test_create_project_uses_supplied_name(self):
+        response=self.client.post('/api/projects',json={'draft':{'title':'Câu chuyện mới'}})
+        self.assertEqual(response.status_code,201)
+        self.assertEqual(response.json()['draft']['title'],'Câu chuyện mới')
+
     def test_api_returns_json_for_missing_routes_and_unhandled_failures(self):
         response=self.client.get('/api/unknown-feature')
         self.assertEqual(response.status_code,404)
@@ -144,7 +217,7 @@ class StudioTests(unittest.TestCase):
             render.assert_called_once_with(p['id'],'video')
         saved=studio.read_project(p['id'])
         self.assertEqual(saved['state'],'ready',saved.get('error'))
-        self.assertEqual(stages,['assets','screenplay','shot'])
+        self.assertEqual(stages,['assets','assets','screenplay','shot'])
         self.assertTrue(saved['asset_preparation']['ready'])
         self.assertIn(str(image),captured['cmd'])
         self.assertIn('art-direction references',captured['task'])
@@ -164,7 +237,7 @@ class StudioTests(unittest.TestCase):
         image.write_bytes(b'image')
         preview = self.assets / 'preview.png'
         preview.write_bytes(b'preview fixture')
-        p = studio.create_project(studio.Draft(generation_workflow='direct', prompt='Hộp xanh', references=['reference.png'], voice_id=audio.ELEVENLABS_VOICE_ID))
+        p = studio.create_project(studio.Draft(generation_workflow='direct', asset_generation_mode='full_ai', prompt='Hộp xanh', references=['reference.png'], voice_id=audio.ELEVENLABS_VOICE_ID))
         requests = {}
 
         def fake_run(cmd, **kwargs):

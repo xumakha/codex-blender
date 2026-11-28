@@ -1,0 +1,56 @@
+{
+  "format": "local-video-v1",
+  "scene": {
+    "title": "Tủ lạnh — thử render local",
+    "duration": 6,
+    "background": "#EFE5DF",
+    "floor": "#E6D5BF",
+    "camera": {
+      "location": [
+        4,
+        -7,
+        3
+      ],
+      "target": [
+        0,
+        0,
+        1
+      ],
+      "projection": "orthographic",
+      "ortho_scale": 4.8,
+      "auto_fit": true
+    },
+    "objects": [
+      {
+        "name": "fridge",
+        "kind": "model",
+        "asset": "generated/universal-interior-v1/interior-fridge.glb",
+        "location": [
+          0,
+          0,
+          0
+        ],
+        "keyframes": [
+          {
+            "time": 0,
+            "rotation": [
+              0,
+              0,
+              -20
+            ]
+          },
+          {
+            "time": 6,
+            "rotation": [
+              0,
+              0,
+              20
+            ]
+          }
+        ]
+      }
+    ],
+    "music_style": "none",
+    "captions": false
+  }
+}

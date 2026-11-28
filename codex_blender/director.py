@@ -18,7 +18,7 @@ from .progress import update as progress
 from .models import Model, GeometryElement, ShotBrief, SceneSpec, VideoPlan, ShotDesign, Shot, validate_objects, validate_rigs
 from .planning import prompt_contract, check_contract, check_animation, check_elements, check_inventory, normalize_inventory, signature, forbids_library_models
 from .asset_preparation import (AssetPreparation, PREPARE, POLICY_VERSION, model_inventory, fingerprint,
-    validate_preparation, missing_assets, check_plan_assets, check_design_assets)
+    validate_preparation, missing_assets, check_plan_assets, check_design_assets, preflight_assets)
 
 
 BASE = """You direct a Blender video from the user's complete prompt. Return only the requested JSON.
@@ -150,6 +150,9 @@ Build every shot.elements entry and required part, with matching element_binding
 Skip construction=overlay entries: the app generates their timed subtitles after the Blender render.
 Every action binding must name elements that actually perform that action; never move the entire environment
 to substitute for a character's arm, head or a mechanism's moving part.
+Each element_binding MUST include parts with exactly the names in that shot element's parts list.
+Bind those parts to the actual prepared component objects, including static setting components.
+An empty parts list is valid only when the shot element itself has no separately required parts.
 Combine imported models with generated geometry, empty pivot groups, and repeat recipes as useful.
 repeat={count,offset,rotation} repeats that object AND all its children, with local additive offset/rotation
 per instance. Children keep their relative positions and animations. Use it for floors, stair steps, windows,
@@ -236,6 +239,8 @@ def screenplay_context(common):
         item={key:requirement[key] for key in ('id','label','source','role','count','reason') if key in requirement}
         item['model_count']=len({obj['asset'] for obj in requirement['objects'] if obj['kind']=='model'})
         item['rigged']=bool(requirement.get('rigs'))
+        item['components']=[{'name':obj['name'],'parent':obj.get('parent'),'kind':obj['kind']}
+                            for obj in requirement['objects']]
         requirements.append(item)
     result['prepared_requirements']=requirements
     result.pop('assets',None)
@@ -448,6 +453,7 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
     from .jobs import write_json
 
     path = project_path(pid)
+    write_json(path/'asset-preflight.json', {'ready':False, 'stage':'inventory'})
     voices = [voice for voice in voice_options() if not voice.get('disabled')]
     default_font = ensure_font(root, draft.font)
     warnings = []
@@ -480,6 +486,17 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
                  'asset_policy':POLICY_VERSION},PREPARE,'assets-expanded',validate_prepared)
         # Missing requirements are shown, but not cached: a later retry can find a better assembly.
         if not missing_assets(preparation):preparation_path.write_text(preparation.model_dump_json(indent=2),encoding='utf-8')
+    # Audit the complete prompt, including resumed inventories, before any shot work.
+    # The audit can retain validated assemblies and add genuinely omitted requirements.
+    preparation = call_planner(pid, draft, root, AssetPreparation,
+        {'prompt': draft.prompt, 'prepared_requirements': preparation.model_dump(mode='json'),
+         'models': [compact_model(m) for m in models], 'asset_policy': POLICY_VERSION},
+        PREPARE + '\nAudit the supplied inventory against EVERY physical detail and action in the COMPLETE prompt. '
+        'Return the complete corrected inventory. Preserve completed compatible objects and rigs unchanged. '
+        'Include every requested setting, environment detail and required physical part. '
+        'If an assembly lacks required geometry or articulation, mark it missing with an exact adaptation brief '
+        'so generation finishes BEFORE screenplay. Do not defer missing assets to shot design.',
+        'assets-audit', validate_prepared)
     prepared_data={'policy':POLICY_VERSION,'library_fingerprint':library_key,'source_signature':cache_key,
         'ready':not missing_assets(preparation),**preparation.model_dump(mode='json')}
     (path/'asset-preparation.json').write_text(json.dumps(prepared_data,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -515,11 +532,16 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
             save_project(pid,asset_preparation=prepared_data)
             progress(pid,'assets',sum(not r.missing for r in preparation.requirements),total_assets,requirement.label)
         validate_prepared(preparation)
+        if missing_assets(preparation):
+            raise ValueError('Asset generation did not complete: ' + '; '.join(missing_assets(preparation)))
         prepared_data.update(ready=True,generation_state='ready')
         prepared_data['library_fingerprint']=fingerprint(models)
         preparation_path.write_text(preparation.model_dump_json(indent=2),encoding='utf-8')
         (path/'asset-preparation.json').write_text(json.dumps(prepared_data,ensure_ascii=False,indent=2),encoding='utf-8')
         save_project(pid,asset_preparation=prepared_data)
+    progress(pid,'assets',total_assets,total_assets,'Kiểm tra file, số lượng, hierarchy và rig của toàn bộ assets')
+    asset_check=preflight_assets(preparation,models,draft.prompt,root)
+    write_json(path/'asset-preflight.json', {**asset_check, 'stage':'prepared', 'source_signature':cache_key})
     preparation_key=hashlib.sha256((preparation_key+preparation.model_dump_json()).encode()).hexdigest()
     approved={o.asset for r in preparation.requirements for o in r.objects if o.kind=='model'}
     common = {"prompt": draft.prompt,
@@ -571,6 +593,8 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
     (path / "screenplay.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
     save_project(pid, screenplay=plan.model_dump(mode='json'), screenplay_signature=cache_key)
     progress(pid,'screenplay',1,1)
+    asset_check=preflight_assets(preparation,models,draft.prompt,root,plan)
+    write_json(path/'asset-preflight.json', {**asset_check, 'stage':'all_shots', 'source_signature':cache_key})
     shots = []
     for index, brief in enumerate(plan.shots):
         checkpoint(pid)
