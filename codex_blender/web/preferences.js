@@ -1,6 +1,6 @@
 export function createPreferences({$,api,toast,dimensions,getVoiceMode}){
   const key='frame-pending-preferences';
-  const fields=['fps','samples','font','music','music-volume','voice-id','voice-file','rate','voice-volume','duck-music'];
+  const fields=['fps','samples','font','music','music-volume','voice-id','voice-file','rate','voice-volume','duck-music','generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
   const uiFields=['aspect','resolution','assetgen-mode','assetgen-limit','assetgen-style'];
   let pending;try{pending=JSON.parse(localStorage.getItem(key)||'{}');}catch{pending={};}
   let value={video:{},ui:{}},timer,queue=Promise.resolve(),serverAvailable=true;
@@ -23,7 +23,7 @@ export function createPreferences({$,api,toast,dimensions,getVoiceMode}){
     const patch={video:{},ui:{}};
     if(fields.includes(id)){
       const el=$(id),name=id.replaceAll('-','_');
-      patch.video[name]=el.type==='checkbox'?el.checked:['fps','samples','music-volume','rate','voice-volume'].includes(id)?Number(el.value):el.value||null;
+      patch.video[name]=el.type==='checkbox'?el.checked:['fps','samples','music-volume','rate','voice-volume','max-repair-attempts'].includes(id)?Number(el.value):el.value||null;
     }else if(id==='voice-mode')patch.video.voice_mode=getVoiceMode();
     else if(uiFields.includes(id)){
       patch.ui[id]=$(id).value;

@@ -1,8 +1,9 @@
+import struct
 import json
+import subprocess
 import os
 from pathlib import Path
 import tempfile
-import struct
 import unittest
 from unittest.mock import patch
 from starlette.testclient import TestClient
@@ -158,6 +159,55 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(rendered.duration,12)
         self.assertEqual(rendered.shots[0].objects[0].keyframes[0].time,12)
 
+    def test_references_reach_screenplay_and_shot_and_preview_reaches_review(self):
+        image = self.assets / 'reference.png'
+        image.write_bytes(b'image')
+        preview = self.assets / 'preview.png'
+        preview.write_bytes(b'preview fixture')
+        p = studio.create_project(studio.Draft(generation_workflow='direct', prompt='Hộp xanh', references=['reference.png'], voice_id=audio.ELEVENLABS_VOICE_ID))
+        requests = {}
+
+        def fake_run(cmd, **kwargs):
+            output = Path(cmd[cmd.index('-o') + 1])
+            stage = output.name.rsplit('-', 1)[0]
+            requests[stage] = (cmd, json.loads(kwargs['input'].split('INPUT:\n', 1)[1]))
+            if stage == 'screenplay':
+                value = VideoPlan(title='Box', duration=12, style='Soft voxel', shots=[
+                    {'title': 'Rotate', 'start': 0, 'end': 12, 'setting': 'Studio', 'actions': ['Rotate the box'],
+                     'elements': [{'id': 'box', 'label': 'Box', 'source': 'Hộp xanh', 'role': 'prop', 'appearance': 'Blue box'}]}])
+            elif stage == 'shot-01':
+                value = ShotDesign(objects=[{'name': 'box', 'kind': 'cube', 'keyframes': [{'time': 12, 'rotation': [0, 0, 90]}]}],
+                                   bindings=[{'action_index': 0, 'objects': ['box'], 'elements': ['box'], 'start': 0, 'end': 12}],
+                                   element_bindings=[{'element_id': 'box', 'objects': ['box']}])
+            else:
+                value = {'issues': [], 'warnings': []}
+            output.write_text(json.dumps(value) if isinstance(value, dict) else value.model_dump_json(), encoding='utf-8')
+            return subprocess.CompletedProcess(cmd, 0)
+
+        report = ({'visible_times': {'box': [0]}, 'images': []}, [preview])
+        with patch('codex_blender.director.codex_command', return_value=['codex']), \
+             patch('codex_blender.director.blender_command', return_value=['blender']), \
+             patch('codex_blender.director.render_shot_review', return_value=report), \
+             patch.object(studio.subprocess, 'run', side_effect=fake_run), patch.object(studio, 'render_project') as render:
+            studio.plan_scene(p['id'], studio.Draft.model_validate(p['draft']), self.assets, auto_render=True)
+            render.assert_called_once_with(p['id'], 'video')
+        saved = studio.read_project(p['id'])
+        self.assertEqual(saved['state'], 'ready', saved.get('error'))
+        self.assertEqual(list(requests), ['screenplay', 'shot-01', 'shot-01-review'])
+        self.assertIn(str(image), requests['screenplay'][0])
+        self.assertIn(str(image), requests['shot-01'][0])
+        self.assertEqual(requests['shot-01-review'][0].count('-i'), 1)
+        self.assertIn(str(preview), requests['shot-01-review'][0])
+        self.assertEqual(saved['generation']['generated'], 1)
+        task = requests['screenplay'][1]
+        self.assertEqual(task['preferred_voice_id'], audio.ELEVENLABS_VOICE_ID)
+        self.assertIn(audio.ELEVENLABS_VOICE_ID, {voice['id'] for voice in task['voices']})
+        self.assertNotIn('duration', task)
+        rendered = studio.scene_for_render(studio.Draft.model_validate(saved['draft']))
+        self.assertEqual(rendered.duration, 12)
+        self.assertEqual(rendered.shots[0].objects[0].keyframes[0].time, 12)
+
+
     def test_legacy_script_merges_without_losing_content(self):
         draft=studio.Draft(prompt='Idea',script='Full script')
         self.assertEqual(draft.prompt,'Idea\n\nFull script')
@@ -217,6 +267,8 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(result.voice_audio,'voice.wav')
         self.assertEqual(result.audio_mode,'full')
         self.assertFalse(result.speech_enabled)
+        self.assertFalse(result.use_timed_voice)
+        self.assertEqual(result.voice_volume,.8)
         self.assertEqual(result.music,'music.wav')
         self.assertEqual(result.music_volume,.15)
 

@@ -9,11 +9,13 @@ import shutil
 import subprocess
 import threading
 import uuid
+from typing import Literal
 
+import psutil
 from pydantic import Field, model_validator
 from .models import Model, SceneSpec, MAX_DURATION
 from .planning import signature, object_names, prompt_contract
-from .config import ROOT, DATA, OUTPUTS, assets_dir, asset_path, validate_assets, blender_command
+from .config import ROOT, DATA, OUTPUTS, assets_dir, asset_path, validate_assets, blender_command, ModelAssetError
 from .jobs import write_json, submit, status, job_path, retry, control
 from .library import catalog
 from .process_control import checkpoint, ProcessPaused
@@ -27,9 +29,17 @@ class Draft(Model):
     title: str = Field(default="Video mới", max_length=200)
     prompt: str = Field(default="", max_length=70002)
     script: str = Field(default="", max_length=50000)
-    style: str = Field(default="", max_length=3000)  # Legacy drafts; current planner derives style from the library.
+    style: str = Field(default="", max_length=3000)
     references: list[str] = Field(default_factory=list, max_length=4)
     selected_assets: list[str] = Field(default_factory=list, max_length=40)
+    generation_workflow: Literal['prepared', 'direct'] = 'prepared'
+    asset_generation_mode: Literal['auto', 'full_ai', 'library_first'] = 'auto'
+    cache_reusable_assets: bool = True
+    auto_repair: bool = True
+    max_repair_attempts: int = Field(default=3, ge=0)
+    allow_custom_geometry: Literal[True] = True
+    require_registered_assets: Literal[False] = False
+    require_reference_images: Literal[False] = False
     duration: float = Field(default=5, ge=.1, le=MAX_DURATION)
     fps: int = Field(default=30, ge=1, le=60)
     width: int = Field(default=1080, ge=64, le=3840, multiple_of=2)
@@ -72,7 +82,20 @@ def read_project(pid):
     with LOCK:
         data = json.loads((project_path(pid) / "project.json").read_text(encoding="utf-8"))
     draft = Draft.model_validate(data['draft'])
+    data['draft'] = draft.model_dump(mode='json')
     data['scene_current'] = not draft.prompt.strip() or draft.source_signature == signature(draft)
+    owner = data.get('planning_owner')
+    if data.get('state') == 'planning' and owner:
+        try:
+            process = psutil.Process(owner['pid'])
+            active = process.is_running() and abs(process.create_time() - owner['created']) < 1
+        except psutil.NoSuchProcess:
+            active = False
+        except psutil.AccessDenied:
+            active = True
+        if not active:
+            data.update(state='error', error='Luồng dựng cảnh đã bị gián đoạn. Có thể tiếp tục từ checkpoint.',
+                        failed_plan=owner['request'])
     contract = prompt_contract(draft.prompt)
     data['prompt_timing'] = {key: contract[key] for key in ('duration', 'duration_range', 'intervals')}
     if data.get('screenplay_signature') != signature(draft):
@@ -82,7 +105,7 @@ def read_project(pid):
     current = data.get("current_job")
     if current:
         data["job"] = status(current)
-        if data["job"]["state"] == "failed":
+        if data["job"]["state"] == "failed" and not data.get('error'):
             data["error"] = data["job"].get("error", "Render thất bại")
     return data
 
@@ -169,13 +192,22 @@ def planner_mcp_overrides():
 
 
 def plan_scene(pid, draft, root, auto_render=False, render_mode="video"):
-    from .director import plan_project
+    from .director import plan_project, plan_direct_project
     try:
-        plan_project(pid, draft, root, auto_render, render_mode)
+        compiler = plan_direct_project if draft.generation_workflow == 'direct' or draft.asset_generation_mode == 'full_ai' else plan_project
+        compiler(pid, draft, root, auto_render, render_mode)
     except ProcessPaused:
         pass
     except Exception as exc:
-        save_project(pid, state="error", pause_requested=False,error=str(exc), planning_detail=None)
+        save_project(pid, state="error", pause_requested=False, error=str(exc), planning_detail=None,
+                     failed_plan={'signature': signature(draft), 'auto_render': auto_render, 'mode': render_mode})
+
+
+def validate_voice_input(draft):
+    if draft.voice_mode == 'upload' and not draft.voice_file:
+        raise ValueError('Chọn hoặc tải lên file giọng đọc trước khi xuất video')
+    if draft.voice_mode == 'tts' and not draft.narration.strip():
+        raise ValueError('Nhập lời thuyết minh để tạo giọng đọc AI')
 
 
 def start_plan(pid, auto_render=False, render_mode="video", asset_root=None):
@@ -185,10 +217,14 @@ def start_plan(pid, auto_render=False, render_mode="video", asset_root=None):
         draft = Draft.model_validate(project["draft"])
         if not (draft.prompt.strip() or draft.script.strip()):
             raise ValueError("Nhập prompt mô tả video trước khi tạo")
+        if auto_render and render_mode == 'video':
+            validate_voice_input(draft)
+        request = {'signature': signature(draft), 'auto_render': auto_render, 'mode': render_mode}
+        owner = {'pid': os.getpid(), 'created': psutil.Process().create_time(), 'request': request}
         root = Path(asset_root) if asset_root else assets_dir()
         if project['state'] not in {'error','paused'}:
             save_project(pid,progress={},progress_stage=None)
-        save_project(pid, state="planning", error=None, pause_requested=False, interrupted_stage=None, resume_options={
+        save_project(pid, state="planning", error=None, failed_plan=None, planning_owner=owner, pause_requested=False, interrupted_stage=None, resume_options={
             'auto_render':auto_render,'render_mode':render_mode,'asset_root':str(root)})
         POOL.submit(plan_scene, pid, draft, root, auto_render, render_mode)
     return read_project(pid)
@@ -225,6 +261,8 @@ def scene_for_render(draft):
     if not draft.scene:
         raise ValueError("Hãy tạo cảnh bằng AI hoặc nạp cảnh mẫu trước")
     scene = draft.scene.model_copy(deep=True)
+    scene.cache_reusable_assets = draft.cache_reusable_assets and bool(draft.prompt.strip())
+    scene.use_timed_voice = draft.voice_mode == 'auto'
     scene.audio_mode='full'
     scene.speech_enabled=draft.voice_mode=='auto'
     scene.voice_audio=draft.voice_file if draft.voice_mode=='upload' else None
@@ -257,19 +295,23 @@ def render_project(pid, mode):
         project = read_project(pid)
         ensure_idle(project)
         draft = Draft.model_validate(project["draft"])
-        from .asset_preparation import POLICY_VERSION, check_scene_assets
-        preparation=project.get('asset_preparation')
-        prepared=bool(preparation and preparation.get('ready') and preparation.get('policy')==POLICY_VERSION)
-        if draft.prompt.strip() and (draft.source_signature != signature(draft) or not prepared):
+        if mode == 'video':
+            validate_voice_input(draft)
+        if draft.prompt.strip() and (not draft.scene or draft.source_signature != signature(draft)):
             return start_plan(pid, auto_render=True, render_mode=mode)
         scene = scene_for_render(draft)
         root = assets_dir()
-        check_scene_assets(scene,root,preparation)
+        if draft.prompt.strip() and draft.generation_workflow == 'prepared' and draft.asset_generation_mode != 'full_ai' and not (project.get('asset_preparation') or {}).get('ready'):
+            return start_plan(pid, auto_render=True, render_mode=mode)
+        preparation=project.get('asset_preparation')
+        if preparation:
+            from .asset_preparation import check_scene_assets
+            check_scene_assets(scene,root,preparation)
+        else:
+            validate_assets(scene,root)
         timed_voice = scene.audio_mode != 'music_only' and scene.speech_enabled and any(shot.narration for shot in scene.shots)
         sound_design = scene.effects or scene.music_cues or scene.music_style != 'none'
         if mode == "video" and (timed_voice or sound_design or draft.voice_mode == "tts"):
-            if not timed_voice and not sound_design and not draft.narration.strip():
-                raise ValueError("Nhập lời thuyết minh để tạo voice AI")
             save_project(pid, state="preparing_audio", error=None)
             POOL.submit(prepare_and_render, pid, draft, scene, root, mode)
         else:
@@ -328,12 +370,18 @@ def retry_render(pid):
     with LOCK:
         project = read_project(pid)
         ensure_idle(project)
+        if failed := project.get('failed_plan'):
+            return start_plan(pid, auto_render=failed['auto_render'], render_mode=failed['mode'])
+        if project['state'] == 'error' and not project['scene_current']:
+            return start_plan(pid, auto_render=True)
         if not project.get("current_job"):
             raise ValueError("Dự án chưa có job render để tiếp tục")
-        from .asset_preparation import check_scene_assets
-        previous=SceneSpec.model_validate_json((job_path(project['current_job'])/'scene.json').read_text(encoding='utf-8'))
-        check_scene_assets(previous,assets_dir())
-        retry(project["current_job"])
+        try:
+            retry(project["current_job"])
+        except ModelAssetError:
+            if not project['draft']['prompt'].strip():
+                raise
+            return start_plan(pid, auto_render=True, render_mode=project['job']['mode'])
         save_project(pid, state="ready", error=None)
     return read_project(pid)
 

@@ -94,7 +94,8 @@ def model_inventory(assets,root):
         if asset['kind']!='model':continue
         item={k:asset.get(k) for k in ('path','name','tags','bytes','modified')}
         item['description']=asset.get('description','')[:600]
-        sidecar=asset_path(asset['path'],root).with_suffix('.asset.json')
+        try:sidecar=asset_path(asset['path'],root).with_suffix('.asset.json')
+        except (OSError,ValueError):continue
         meta=dict(registry.get(asset['path'],{}))
         try:meta.update(json.loads(sidecar.read_text(encoding='utf-8')))
         except (ValueError,OSError):pass
