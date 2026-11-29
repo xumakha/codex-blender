@@ -15,6 +15,57 @@ from .pause_control import checkpoint
 from .render_artifacts import complete_png, complete_blend
 
 
+def render_attempt(command, path, env):
+    # Paused time must not consume the timeout for this attempt.
+    with subprocess.Popen(command, cwd=ROOT, env=env) as renderer:
+        active_seconds = 0
+        last = time.monotonic()
+        try:
+            timeout = max(1, int(os.environ.get('CODEX_BLENDER_RENDER_TIMEOUT', '7200')))
+            while renderer.poll() is None:
+                time.sleep(.2)
+                now = time.monotonic()
+                if not (path / ".paused").exists():
+                    active_seconds += now - last
+                last = now
+                if active_seconds > timeout:
+                    raise subprocess.TimeoutExpired(command, timeout)
+            if renderer.returncode:
+                raise subprocess.CalledProcessError(renderer.returncode, command)
+        except BaseException:
+            renderer.kill()
+            renderer.wait()
+            raise
+
+
+def render_with_resume(command, path, env, data, update):
+    def completed_frames():
+        return sum(complete_png(path / 'frames' / f'frame_{frame:04d}.png')
+                   for frame in range(1, data['frames_total'] + 1))
+
+    previous = completed_frames() if data['mode'] == 'video' else 0
+    stalled = 0
+    while True:
+        checkpoint(path)
+        try:
+            render_attempt(command, path, env)
+            return
+        except subprocess.TimeoutExpired:
+            if data['mode'] != 'video':
+                raise
+            current = completed_frames()
+            stalled = stalled + 1 if current <= previous else 0
+            if stalled >= 2:
+                raise RuntimeError('Render timed out twice without completing any new frames; '
+                                   'saved frames retained for recovery')
+            previous = current
+            checkpoint(path)
+            restarts = data.get('timeout_restarts', 0) + 1
+            update(state='rendering', timeout_restarts=restarts)
+            print(f'Render timeout; automatically continuing from saved frames '
+                  f'({current}/{data["frames_total"]}, restart {restarts})', flush=True)
+
+
 def main():
     path = job_path(sys.argv[1])
     data = json.loads((path / "status.json").read_text(encoding="utf-8"))
@@ -38,26 +89,7 @@ def main():
             local = path / directory
             local.mkdir(parents=True, exist_ok=True)
             env[key] = str(local)
-        # Paused time must not consume the render timeout.
-        with subprocess.Popen(command, cwd=ROOT, env=env) as renderer:
-            active_seconds = 0
-            last = time.monotonic()
-            try:
-                timeout = max(1, int(os.environ.get('CODEX_BLENDER_RENDER_TIMEOUT', '7200')))
-                while renderer.poll() is None:
-                    time.sleep(.2)
-                    now = time.monotonic()
-                    if not (path / ".paused").exists():
-                        active_seconds += now - last
-                    last = now
-                    if active_seconds > timeout:
-                        raise subprocess.TimeoutExpired(command, timeout)
-                if renderer.returncode:
-                    raise subprocess.CalledProcessError(renderer.returncode, command)
-            except BaseException:
-                renderer.kill()
-                renderer.wait()
-                raise
+        render_with_resume(command, path, env, data, update)
         checkpoint(path)
         if not complete_png(path / 'preview.png') or not complete_blend(path / 'scene.blend'):
             raise RuntimeError("Blender exited without writing the expected artifacts")
