@@ -1,17 +1,13 @@
 """Legacy standalone asset baking from library references, including movable parts."""
-import hashlib
 import json
-import os
 import itertools
 import re
 import unicodedata
 from pathlib import Path
 import struct
-import subprocess
 from pydantic import Field
 from .models import ShotDesign,validate_objects,validate_rigs
-from .config import ROOT,asset_path,blender_command
-from .process_control import checkpoint
+from .config import asset_path
 
 class GeneratedAssembly(ShotDesign):
     reference_assets: list[str] = Field(min_length=1,max_length=200)
@@ -54,7 +50,7 @@ recolor changes a selected model/part's material to the requested color while pr
 roughness/metallic/transmission customize that material. transmission=1 with cyan recolor and low roughness
 creates blue transparent ice/glass. Color variants are fully supported; do not report missing materials.
 Native cube/sphere/cylinder/cone/torus/plane/empty may fill gaps, with rounded bevels for boxlike objects.
-Use enough detailed parts, matching the source palette/silhouette. Never replace a character or appliance
+Use minimal recognizable functional parts, matching the source palette/silhouette. Never replace a character or appliance
 with a crude block when an existing reference model can be extracted. Nonuniform scaling is allowed for
 construction parts; preserve recognizable proportions of finished reference characters.
 Model coordinates are meters, Z up, front -Y; native cube side2, sphere radius1, cylinder depth2.
@@ -123,7 +119,10 @@ def validate_generated(design,models,root):
             asset_path(obj.asset,root)
             if obj.asset_nodes:
                 import fnmatch
-                names=[n['name'].casefold() for n in inspect_reference(obj.asset,root)['nodes']]
+                try:
+                    names=[n['name'].casefold() for n in inspect_reference(obj.asset,root)['nodes']]
+                except (OSError,ValueError,KeyError,TypeError,IndexError,struct.error) as exc:
+                    raise ValueError(f'{obj.name}: không đọc được model tham khảo {obj.asset}; chọn model hợp lệ khác') from exc
                 if not any(fnmatch.fnmatchcase(name,pattern.casefold()) or pattern.casefold() in name for pattern in obj.asset_nodes for name in names):
                     raise ValueError(f'{obj.name}: asset_nodes không khớp bộ phận nào trong model tham khảo')
         if obj.keyframes:raise ValueError('Chưa tạo chuyển động trong bước chuẩn bị vật thể')
@@ -159,7 +158,11 @@ def generation_context(requirement,models,root):
         if isinstance(value,dict):return {k:rounded(v) for k,v in value.items()}
         return value
     for model in selected:
-        detail=inspect_reference(model['path'],root)
+        try:
+            detail=inspect_reference(model['path'],root)
+        except (OSError,ValueError,KeyError,TypeError,IndexError,struct.error):
+            # A broken reference should not prevent planning from other library models.
+            continue
         detail['metadata']={k:v for k,v in detail.get('metadata',{}).items() if k in ('name','preview','dimensions')}
         detail=rounded(detail)
         size=len(json.dumps(detail,ensure_ascii=False,separators=(',',':')))
@@ -169,52 +172,5 @@ def generation_context(requirement,models,root):
 
 
 def generate_missing(pid,draft,root,requirement,models,planner):
-    from . import studio
-    from .asset_preparation import model_counts,check_models
-    seed=hashlib.sha256(('asset-gen-v4-reuse'+pid+requirement.id+requirement.source+requirement.label+requirement.missing).encode()).hexdigest()[:16]
-    folder=root/'generated'/'auto-prepared'/seed
-    result=folder/'result.json'
-    # A successful component export can be reused after a failed screenplay or shot.
-    if result.exists():
-        try:
-            recipe=json.loads(result.read_text(encoding='utf-8'))
-            from .models import Object,Rig
-            objects=[Object.model_validate(o) for o in recipe['objects']]
-            if all((folder/name).is_file() for name in ('assembly.glb','assembly.blend','preview.png')):
-                check_models(objects,{m['path'] for m in models}|set(model_counts(objects)),root)
-                requirement.objects=objects;requirement.rigs=[Rig.model_validate(r) for r in recipe['rigs']]
-                requirement.missing='';return
-        except (ValueError,OSError,KeyError):pass
-    studio.save_project(pid,planning_detail='Đang tự dựng asset còn thiếu: '+requirement.label)
-    compact,details=generation_context(requirement,models,root)
-    def valid(value):validate_generated(value,models,root)
-    images=[d.get('metadata',{}).get('preview') for d in details]
-    reference_draft=draft.model_copy(deep=True)
-    reference_draft.references=list(dict.fromkeys(draft.references+[p for p in images if p and (root/p).is_file()]))[:4]
-    design=planner(pid,reference_draft,root,GeneratedAssembly,
-        {'prompt':requirement.source,'requirement':requirement.model_dump(mode='json'),'models':compact,
-         'reference_details':details},GENERATE,'generate-'+requirement.id,valid)
-    valid(design)
-    checkpoint(pid)
-    folder.mkdir(parents=True,exist_ok=True)
-    options=folder/'request.json';options.write_text(json.dumps({'root':str(root.resolve()),'folder':str(folder.resolve()),
-        'name':requirement.label,'requirement':requirement.id,'design':design.model_dump(mode='json')},ensure_ascii=False,indent=2),encoding='utf-8')
-    env=os.environ.copy();runtime=studio.project_path(pid)/'blender-user';runtime.mkdir(exist_ok=True)
-    env['BLENDER_USER_RESOURCES']=str(runtime)
-    env['PYTHONIOENCODING']='utf-8'
-    try:
-        with (studio.project_path(pid)/'asset-generation.log').open('a',encoding='utf-8') as log:
-            subprocess.run(blender_command()+[str(ROOT/'codex_blender'/'prepare_asset_worker.py'),'--',str(options.resolve())],
-                cwd=ROOT,env=env,stdout=log,stderr=log,timeout=600,check=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-    except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as exc:
-        raise RuntimeError('Blender chưa xuất xong mô hình. Xem asset-generation.log của dự án để biết chi tiết.') from exc
-    recipe=json.loads(result.read_text(encoding='utf-8'))
-    from .models import Object,Rig
-    requirement.objects=[Object.model_validate(o) for o in recipe['objects']]
-    requirement.rigs=[Rig.model_validate(r) for r in recipe['rigs']]
-    requirement.missing=''
-    from .asset_manager import AssetManager
-    check_models(requirement.objects,{m['path'] for m in models}|set(model_counts(requirement.objects)),root)
-    AssetManager(root).sync_existing()
-    checkpoint(pid)
+    from .asset_recovery import generate_with_recovery
+    return generate_with_recovery(pid,draft,root,requirement,models,planner)

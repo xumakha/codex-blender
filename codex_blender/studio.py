@@ -220,17 +220,21 @@ def strict_schema(schema):
     return schema
 
 
-def planner_mcp_overrides():
-    """Keep planning independent from global MCP/plugin configuration; retain the chosen model."""
+def planner_mcp_overrides(model_id=None, reasoning_effort=None):
+    """Isolate planner plugins and set a per-task model without changing user config."""
     import tomllib
     home = Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))
     config = home / "config.toml"
-    values = tomllib.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+    values = tomllib.loads(config.read_text(encoding="utf-8")) if config.is_file() and (model_id is None or reasoning_effort is None) else {}
+    if model_id is not None:values['model']=model_id
+    if reasoning_effort is not None:values['model_reasoning_effort']=reasoning_effort
     args = ["--ignore-user-config", "-c", "features.apps=false", "-c", "features.plugins=false",
             "-c", "features.unbounded_connection_retries=false"]
     for key in ("model", "model_reasoning_effort"):
         if key in values:
             args += ["-c", key+"="+json.dumps(values[key])]
+    if model_id is not None:
+        args += ['-c', 'service_tier="default"']
     return args
 
 
@@ -303,6 +307,14 @@ def resume_process(pid):
     return start_plan(pid,options.get('auto_render',True),options.get('render_mode','video'),options.get('asset_root'))
 
 
+def _extend_for_uploaded_voice(scene, draft):
+    if draft.voice_mode == 'upload' and draft.voice_file:
+        from .audio import audio_duration, extend_scene_to_audio
+        voice_path = asset_path(draft.voice_file, assets_dir())
+        scene = extend_scene_to_audio(scene, audio_duration(voice_path))
+    return scene
+
+
 def scene_for_render(draft):
     if not draft.scene:
         raise ValueError("Hãy tạo cảnh bằng AI hoặc nạp cảnh mẫu trước")
@@ -315,32 +327,35 @@ def scene_for_render(draft):
     scene.voice_volume=draft.voice_volume;scene.duck_music=draft.duck_music
     if draft.generation_workflow == 'local':
         scene.samples = draft.samples
+        from .audio import extend_scene_to_audio
+        scene = extend_scene_to_audio(scene, max(scene.duration, draft.duration))
         scene.font = draft.font or scene.font
         if draft.music:
             scene.music = draft.music
         scene.music_volume = draft.music_volume
-        return SceneSpec.model_validate(scene.model_dump())
+        return _extend_for_uploaded_voice(SceneSpec.model_validate(scene.model_dump()), draft)
     if scene.shots:
         # The compiled screenplay owns its timing, composition and audio.
         scene.samples = draft.samples
         if draft.music:scene.music=draft.music
         scene.music_volume=draft.music_volume
-        return scene
-    factor = draft.duration / scene.duration
+        return _extend_for_uploaded_voice(scene, draft)
+    target_duration = max(draft.duration, scene.duration)
+    factor = target_duration / scene.duration
     for obj in scene.objects:
         for key in obj.keyframes:
-            key.time = min(draft.duration, round(key.time * factor, 5))
+            key.time = round(key.time * factor, 5)
     for rig in scene.rigs:
         for bone in rig.bones:
             for key in bone.keyframes:
-                key.time = min(draft.duration, round(key.time * factor, 5))
-    scene.title, scene.duration, scene.fps = draft.title, draft.duration, draft.fps
+                key.time = round(key.time * factor, 5)
+    scene.title, scene.duration, scene.fps = draft.title, target_duration, draft.fps
     scene.width, scene.height, scene.samples = draft.width, draft.height, draft.samples
     scene.voice_audio = draft.voice_file if draft.voice_mode == "upload" else None
     scene.audio, scene.music, scene.music_volume = None, draft.music, draft.music_volume
     scene.voice_volume, scene.duck_music = draft.voice_volume, draft.duck_music
     scene.subtitles, scene.font = draft.subtitles, draft.font or scene.font
-    return SceneSpec.model_validate(scene.model_dump())
+    return _extend_for_uploaded_voice(SceneSpec.model_validate(scene.model_dump()), draft)
 
 
 def render_project(pid, mode):
@@ -362,6 +377,11 @@ def render_project(pid, mode):
             check_scene_assets(scene,root,preparation)
         else:
             validate_assets(scene,root)
+        if abs(scene.duration - draft.duration) > .001:
+            draft.scene = scene
+            draft.duration = scene.duration
+            draft.source_signature = signature(draft)
+            save_project(pid, draft=draft.model_dump(mode='json'))
         timed_voice = scene.audio_mode != 'music_only' and scene.speech_enabled and any(shot.narration for shot in scene.shots)
         sound_design = scene.effects or scene.music_cues or scene.music_style != 'none'
         if mode == "video" and (timed_voice or sound_design or draft.voice_mode == "tts"):
@@ -375,27 +395,42 @@ def render_project(pid, mode):
 
 def prepare_and_render(pid, draft, scene, root, mode):
     import asyncio
-    from .audio import synthesize, synthesize_cues
+    from .audio import synthesize_narration, synthesize_cues, audio_duration, extend_scene_to_audio
     try:
         checkpoint(pid)
         progress(pid,'audio',0,1,'Đang chuẩn bị nhạc và âm thanh')
-        from .sounddesign import prepare_sound
-        prepare_sound(scene, root)
-        checkpoint(pid)
         if scene.audio_mode == 'music_only':
             pass
         elif scene.shots and scene.speech_enabled:
             asyncio.run(synthesize_cues(scene, root,on_progress=lambda done,total:progress(pid,'audio',done,max(1,total),'Đang tạo lời đọc theo cảnh')))
+            from .audio import pace_plan_to_speech
+            scene = pace_plan_to_speech(scene, root)
         elif draft.voice_mode == 'tts':
             folder = root / "voices"
             folder.mkdir(exist_ok=True)
-            path = folder / f"tts-{uuid.uuid4().hex}.mp3"
-            asyncio.run(synthesize(draft.narration, draft.voice_id, draft.rate, path, word_timing=bool(scene.subtitles)))
+            path = asset_path(scene.voice_audio, root) if scene.voice_audio else None
+            if path is not None and path.name.startswith('tts-') and path.suffix.lower() == '.mp3':
+                path = None
+            if path is None or not path.is_file() or not path.stat().st_size:
+                def tts_progress(done, total):
+                    checkpoint(pid)
+                    progress(pid, 'audio', done, max(1, total), 'Đang ghép lời đọc theo câu và thêm nhịp nghỉ')
+                path, _ = asyncio.run(synthesize_narration(draft.narration, draft.voice_id, draft.rate,
+                    folder / f"tts-{uuid.uuid4().hex}.wav", word_timing=bool(scene.subtitles),
+                    on_progress=tts_progress))
             scene.voice_audio = path.relative_to(root).as_posix()
+            scene = extend_scene_to_audio(scene, audio_duration(path))
+        from .sounddesign import prepare_sound
+        prepare_sound(scene, root)
         checkpoint(pid)
         job = submit(scene, mode, root)
         progress(pid,'audio',1,1)
         latest = read_project(pid)
+        latest_draft = Draft.model_validate(latest['draft'])
+        latest_draft.scene = scene
+        latest_draft.duration = scene.duration
+        latest_draft.source_signature = signature(latest_draft)
+        save_project(pid, draft=latest_draft.model_dump(mode='json'))
         save_project(pid, current_job=job["id"], jobs=latest["jobs"]+[job["id"]], state="ready", error=None)
     except ProcessPaused:
         pass

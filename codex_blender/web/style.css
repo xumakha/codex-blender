@@ -9,3 +9,4 @@
 #asset-generation-settings input[type="number"]{width:6rem}
 #shutdown-server{margin-top:16px;color:#e8aaa1}#app-stopped{max-width:440px}
 .recent-project-row{display:flex;align-items:center;gap:4px}.recent-project-row [data-project]{flex:1;min-width:0}.recent-projects .delete-project{width:auto;flex-shrink:0;padding:8px;color:#e8aaa1;border-radius:6px}.recent-projects .delete-project:before{content:none}.recent-projects .delete-project:hover{background:#59332e;color:#fff}
+.library-heading{flex-wrap:wrap;gap:18px}.library-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.library-transfer-status{padding:12px 16px;border:1px solid var(--line);border-radius:9px;color:var(--lime)}.library-transfer-status[aria-busy=true]{color:var(--text)}

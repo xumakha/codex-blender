@@ -82,7 +82,9 @@ class BridgeTests(unittest.TestCase):
             (root/'frame_0002.png').write_bytes(b'\x89PNG\r\n\x1a\ntruncated')
             rendered=[]
             scene=SimpleNamespace(frame_start=1,frame_end=3,frame_set=rendered.append,render=SimpleNamespace(filepath=''))
-            renderer.render_frames(scene,root)
+            with patch.object(renderer,'render_still') as render:
+                renderer.render_frames(scene,root)
+                self.assertEqual(render.call_count,2)
             self.assertEqual(rendered,[2,3])
             self.assertEqual(complete.read_bytes(),original)
 

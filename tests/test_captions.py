@@ -32,7 +32,7 @@ class CaptionTests(unittest.TestCase):
         words=[{'text':'Xin chào','start':.2,'end':1.2}]
         result=captions.word_events('Xin chào!',5,5.9,words)
         self.assertEqual([w['text'] for w in result],['Xin','chào!'])
-        self.assertTrue(all(w['timing']=='provider' for w in result))
+        self.assertTrue(all(w['timing']=='estimated' for w in result))
         self.assertTrue(all(w['end']<=5.9 for w in result))
 
     def test_alignment_preserves_accents_and_pauses(self):
@@ -43,18 +43,18 @@ class CaptionTests(unittest.TestCase):
         self.assertEqual([w['text'] for w in words], ['Xin','chào!'])
         events = captions.word_events('Xin chào!', 6, 9, words)
         self.assertEqual(events[0]['start'],6)
-        self.assertAlmostEqual(events[0]['end'],6.45)
+        self.assertAlmostEqual(events[0]['end'],6.3)
         self.assertAlmostEqual(events[1]['start'],6.8)
 
-    def test_fitted_speech_retimes_words_without_stretching_silence(self):
+    def test_long_speech_keeps_original_speed_and_word_timings(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, destination = Path(tmp)/'source.mp3', Path(tmp)/'fit.wav'
             captions.save_words(source, [{'text':'Hello', 'start':.4,'end':1.2}])
             with patch.object(audio, 'audio_duration', return_value=6), patch.object(audio.subprocess, 'run'), patch.object(audio.imageio_ffmpeg,'get_ffmpeg_exe',return_value='ffmpeg'):
-                audio.fit_speech(source, destination, 5)
+                self.assertEqual(audio.fit_speech(source, destination, 5),6)
             result = captions.load_words(destination)
-            self.assertAlmostEqual(result[0]['start'],1/3)
-            self.assertAlmostEqual(result[0]['end'],1)
+            self.assertAlmostEqual(result[0]['start'],.4)
+            self.assertAlmostEqual(result[0]['end'],1.2)
             captions.retime_words(source,destination,1)
             self.assertEqual(captions.load_words(destination)[0]['end'],1.2)
 
@@ -91,7 +91,7 @@ class CaptionTests(unittest.TestCase):
             self.assertNotEqual(active[0].split(',')[1:3],active[1].split(',')[1:3])
             self.assertIn('\\p1',result);self.assertIn('\\1c&H288AF5&',result)
             self.assertNotIn('\\t(',result)
-            self.assertIn('｛test｝',result)
+            self.assertIn('｛TEST｝',result)
 
     def test_phrase_groups_are_short_and_break_at_pauses_and_cues(self):
         events=[{'text':f'w{i}','start':i*.2,'end':(i+1)*.2,'cue':0} for i in range(9)]

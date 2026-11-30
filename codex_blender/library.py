@@ -34,6 +34,8 @@ def catalog(root=None):
     try:registered={a['source_file']:a for a in json.loads(registry_path.read_text(encoding='utf-8'))['assets']}
     except (ValueError,OSError,KeyError):registered={}
     for p in sorted(root.rglob("*")):
+        if '.asset-generation-staging' in p.relative_to(root).parts:
+            continue
         if not p.is_file() or p.suffix.lower() not in KINDS or not p.resolve().is_relative_to(root.resolve()):
             continue
         if ".partial" in p.name:

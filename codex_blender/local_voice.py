@@ -76,8 +76,8 @@ def synthesize(text, voice, rate, destination):
             if converted.returncode or not partial.stat().st_size:
                 raise RuntimeError('Không chuyển đổi được âm thanh VoiceStudio sang MP3.')
             partial.replace(destination)
-            # This engine supplies no word alignment. Let captions use their
-            # explicitly marked estimated timing; never reuse stale alignment.
+            # This engine supplies no word alignment. Caption encoding aligns
+            # the final audio locally; never reuse stale provider boundaries.
             timing_path(destination).unlink(missing_ok=True)
     except subprocess.TimeoutExpired:
         raise RuntimeError('VoiceStudio xử lý giọng quá lâu. Thử đoạn ngắn hơn hoặc giải phóng bộ nhớ máy.') from None

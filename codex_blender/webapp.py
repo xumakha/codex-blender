@@ -23,9 +23,9 @@ from starlette.background import BackgroundTask
 from .config import ROOT, OUTPUTS, assets_dir, asset_path, blender_command, codex_command, source_revision
 from .models import SceneSpec
 from .jobs import status, job_path
-from . import studio, library
+from . import studio, library, asset_transfer
 from .server_control import schedule_shutdown
-from .audio import VOICES, voice_options, synthesize
+from .audio import VOICES, voice_options, synthesize_narration
 
 SERVER_REVISION = source_revision()
 LOGGER = logging.getLogger(__name__)
@@ -40,8 +40,11 @@ class LocalRequests(BaseHTTPMiddleware):
             if origin and origin != f"{request.url.scheme}://{request.headers.get('host')}":
                 return JSONResponse({"error": "Chỉ chấp nhận giao diện trên máy này"}, status_code=403)
             try:
-                if int(request.headers.get("content-length", 0)) > 210*1024*1024:
-                    return JSONResponse({"error": "File quá lớn (tối đa 200 MB)"}, status_code=413)
+                importing = request.url.path == '/api/library/import'
+                limit = asset_transfer.MAX_ARCHIVE_BYTES + 1024**2 if importing else 210*1024*1024
+                if int(request.headers.get("content-length", 0)) > limit:
+                    message = 'Gói assets vượt quá 2 GB' if importing else 'File quá lớn (tối đa 200 MB)'
+                    return JSONResponse({"error": message}, status_code=413)
             except ValueError:
                 return JSONResponse({"error": "Content-Length không hợp lệ"}, status_code=400)
         try:
@@ -92,6 +95,32 @@ async def shutdown_server(request):
 
 async def list_library(request):
     return JSONResponse({"assets": library.catalog(), "settings": library.settings()})
+
+
+async def export_library(request):
+    path = await run_in_threadpool(asset_transfer.export_library, assets_dir())
+    return JSONResponse({'download_url': '/api/library/exports/' + path.name})
+
+
+async def library_archive(request):
+    name = request.path_params['name']
+    if not name.endswith('.zip') or not name.replace('-', '').replace('_', '').replace('.', '').isalnum():
+        raise ValueError('Gói assets không hợp lệ')
+    path = asset_transfer.target_path(asset_transfer.work_directory(), name)
+    if not path.is_file():
+        raise ValueError('Gói assets không còn sẵn. Bấm Xuất assets để tạo lại.')
+    return FileResponse(path, media_type='application/zip', filename='studio-assets.zip',
+                        background=BackgroundTask(path.unlink, missing_ok=True))
+
+
+async def import_library(request):
+    root = assets_dir()
+    async with request.form(max_files=1, max_fields=0, max_part_size=1024**2) as form:
+        file = form.get('file')
+        if not file or not hasattr(file, 'filename') or not file.filename.lower().endswith('.zip'):
+            raise ValueError('Chọn gói ZIP được tạo bằng nút Xuất assets')
+        result = await run_in_threadpool(asset_transfer.import_library, file.file, root)
+    return JSONResponse(result)
 
 
 async def asset_generations(request):
@@ -216,11 +245,11 @@ async def voice_preview(request):
     selected=next((item for item in voice_options() if item['id']==voice),None)
     edge=selected is not None and not selected.get('provider')
     digest=hashlib.sha256(json.dumps([voice,rate,text],ensure_ascii=False).encode('utf-8')).hexdigest()[:32]
-    output = folder / (f'preview-edge-{digest}.mp3' if edge else f'preview-{uuid.uuid4().hex}.mp3')
+    output = folder / (f'preview-edge-{digest}.wav' if edge else f'preview-{uuid.uuid4().hex}.wav')
     if edge and output.is_file() and output.stat().st_size:
         return JSONResponse({'path':output.relative_to(root).as_posix()})
     try:
-        await synthesize(text,voice,rate,output)
+        await synthesize_narration(text,voice,rate,output)
     except Exception as exc:
         raise RuntimeError("Chưa tạo được giọng đọc: "+str(exc).rstrip('. ')+". Bạn vẫn có thể tải file voice có sẵn.") from exc
     return JSONResponse({"path": output.relative_to(root).as_posix()})
@@ -349,6 +378,9 @@ async def lifespan(app):
 
 
 routes=[Route("/api/preferences",user_preferences,methods=["GET","POST"]),Route("/api/bootstrap",bootstrap),Route("/api/library",list_library),Route("/api/projects",project_collection,methods=["GET","POST"]),
+    Route('/api/library/export',export_library,methods=['POST']),
+    Route('/api/library/import',import_library,methods=['POST']),
+    Route('/api/library/exports/{name}',library_archive),
     Route('/api/server/shutdown',shutdown_server,methods=['POST']),
     Route('/api/processes',processes),
     Route('/api/asset-registry',asset_registry,methods=['GET','POST']),

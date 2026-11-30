@@ -19,19 +19,27 @@ class VoiceRestorationTests(unittest.TestCase):
         self.assertEqual(len(scene.effects),1)
 
     def test_none_and_upload_do_not_synthesize_timeline_voice(self):
-        for mode in ('none','upload'):
-            scene=studio.scene_for_render(studio.Draft(scene=self.scene(),voice_mode=mode,voice_file='voice.wav'))
-            self.assertFalse(scene.speech_enabled)
-            self.assertEqual(scene.voice_audio,'voice.wav' if mode=='upload' else None)
-            self.assertEqual(len(scene.effects),1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'voice.wav').write_bytes(b'uploaded audio fixture')
+            for mode in ('none','upload'):
+                with patch.object(studio,'assets_dir',return_value=root),patch.object(audio,'audio_duration',return_value=2):
+                    scene=studio.scene_for_render(studio.Draft(scene=self.scene(),voice_mode=mode,voice_file='voice.wav'))
+                self.assertFalse(scene.speech_enabled)
+                self.assertEqual(scene.voice_audio,'voice.wav' if mode=='upload' else None)
+                self.assertEqual(len(scene.effects),1)
 
     def test_tts_with_shots_uses_selected_global_narration(self):
         with tempfile.TemporaryDirectory() as tmp:
             draft=studio.Draft(scene=self.scene(),voice_mode='tts',narration='Lời đọc đã chọn')
             scene=studio.scene_for_render(draft)
-            with patch.object(audio,'synthesize',new_callable=AsyncMock) as tts,patch.object(audio,'synthesize_cues',new_callable=AsyncMock) as cues,\
+            async def narration(text,voice,rate,destination,**kwargs):
+                destination.write_bytes(b'generated audio fixture')
+                return destination,2
+            with patch.object(audio,'synthesize_narration',side_effect=narration) as tts,patch.object(audio,'synthesize_cues',new_callable=AsyncMock) as cues,\
+                 patch.object(audio,'audio_duration',return_value=2),\
                  patch('codex_blender.sounddesign.prepare_sound'),patch.object(studio,'checkpoint'),patch.object(studio,'progress'),\
-                 patch.object(studio,'submit',return_value={'id':'job'}),patch.object(studio,'read_project',return_value={'jobs':[]}),patch.object(studio,'save_project'):
+                 patch.object(studio,'submit',return_value={'id':'job'}),patch.object(studio,'read_project',return_value={'jobs':[],'draft':draft.model_dump(mode='json')}),patch.object(studio,'save_project'):
                 studio.prepare_and_render('pid',draft,scene,Path(tmp),'video')
             tts.assert_awaited_once();cues.assert_not_called()
             self.assertEqual(tts.call_args.args[0],'Lời đọc đã chọn')

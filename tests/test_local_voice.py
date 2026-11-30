@@ -27,6 +27,9 @@ class LocalVoiceTests(unittest.TestCase):
         voice_clones.save(self.record)
         self.destination = self.root / 'output' / 'speech.mp3'
         self.calls = []
+        ffmpeg = patch.object(local_voice.imageio_ffmpeg, 'get_ffmpeg_exe', return_value='ffmpeg-test')
+        ffmpeg.start()
+        self.addCleanup(ffmpeg.stop)
 
     def run_engine(self, command, **kwargs):
         self.calls.append((command, kwargs))

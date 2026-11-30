@@ -42,7 +42,7 @@ class ScreenplayCapabilitiesTests(unittest.TestCase):
             draft=studio.Draft(scene=scene,voice_mode='none')
             with patch.object(audio,'synthesize',new_callable=AsyncMock) as voice, \
                  patch.object(studio,'submit',return_value={'id':'job'}) as submit, \
-                 patch.object(studio,'read_project',return_value={'jobs':[]}), \
+                 patch.object(studio,'read_project',return_value={'jobs':[],'draft':draft.model_dump(mode='json')}), \
                  patch.object(studio,'save_project') as save:
                 studio.prepare_and_render('project',draft,scene,Path(tmp),'video')
                 voice.assert_not_called()
@@ -62,12 +62,19 @@ class ScreenplayCapabilitiesTests(unittest.TestCase):
         for mode in ('auto', 'upload', 'tts', 'none'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 draft = studio.Draft(scene=scene, voice_mode=mode, voice_file='recording.wav', narration='Manual text')
-                prepared = studio.scene_for_render(draft)
+                root=Path(tmp)
+                (root/'recording.wav').write_bytes(b'uploaded audio fixture')
+                with patch.object(studio,'assets_dir',return_value=root), patch.object(audio,'audio_duration',return_value=2):
+                    prepared = studio.scene_for_render(draft)
                 self.assertEqual(prepared.shots[0].narration[0].text, 'First line')
-                with patch.object(audio, 'synthesize', new_callable=AsyncMock) as manual, \
+                async def narration(text,voice,rate,destination,**kwargs):
+                    destination.write_bytes(b'generated audio fixture')
+                    return destination,2
+                with patch.object(audio, 'synthesize_narration', side_effect=narration) as manual, \
+                     patch.object(audio,'audio_duration',return_value=2), \
                      patch.object(audio, 'synthesize_cues', new_callable=AsyncMock) as timed, \
                      patch.object(studio, 'submit', return_value={'id': 'job'}) as submit, \
-                     patch.object(studio, 'read_project', return_value={'jobs': []}), \
+                     patch.object(studio, 'read_project', return_value={'jobs': [],'draft':draft.model_dump(mode='json')}), \
                      patch.object(studio, 'save_project'):
                     studio.prepare_and_render('project', draft, prepared, Path(tmp), 'video')
                     submit.assert_called_once()

@@ -22,7 +22,7 @@ class DirectorTests(unittest.TestCase):
         common={'prompt':'A gear turns','assets':[{'path':'gear.glb','prepared_assembly':{'objects':['large']}}],
                 'prepared_requirements':[{'id':'gear','label':'Gear','source':'A gear turns','role':'prop',
                     'count':2,'objects':[{'kind':'empty','name':'root'},
-                    {'kind':'model','asset':'gear.glb','location':[1,2,3]}],'rigs':[{'bones':['bone']}]}],
+                    {'kind':'model','name':'gear','asset':'gear.glb','location':[1,2,3]}],'rigs':[{'bones':['bone']}]}],
                 'voices':[{'id':'voice'}],'prepared_constraints':['Keep all parts']}
         result=screenplay_context(common)
         requirement=result['prepared_requirements'][0]
@@ -132,7 +132,10 @@ class DirectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=config.ROOT/'outputs') as tmp:
             root=Path(tmp);(root/'voice.wav').write_bytes(b'voice');(root/'font.ttf').write_bytes(b'font')
             spec=SceneSpec(duration=10,font='font.ttf',captions=True,shots=[shot(0,5,narration=[{'start':1,'end':3,'text':'First line','audio':'voice.wav'}]),shot(5,10,narration=[{'start':6,'end':8,'text':'Second line','audio':'voice.wav'}])])
-            with patch.object(audio.subprocess,'run') as run,patch.object(audio.imageio_ffmpeg,'get_ffmpeg_exe',return_value='ffmpeg'),patch('codex_blender.captions.font_family',return_value='Arial'),patch('PIL.ImageFont.truetype') as metrics:
+            def word_bounds(audio_path, text):
+                return [{'text': word, 'start': index * .5, 'end': (index + 1) * .5, 'timing': 'aligned'}
+                        for index, word in enumerate(text.split())]
+            with patch.object(audio.subprocess,'run') as run,patch.object(audio.imageio_ffmpeg,'get_ffmpeg_exe',return_value='ffmpeg'),patch('codex_blender.captions.font_family',return_value='Montserrat Black'),patch('PIL.ImageFont.truetype') as metrics,patch('codex_blender.caption_alignment.ensure_words',side_effect=word_bounds):
                 metrics.return_value.getlength.side_effect=lambda text:len(text)*20
                 audio.encode_video(root,spec.model_dump(mode='json'),root)
             cmd=run.call_args.args[0];graph=cmd[cmd.index('-filter_complex')+1]
@@ -140,15 +143,18 @@ class DirectorTests(unittest.TestCase):
             self.assertIn('adelay=6000:all=1',graph)
             self.assertIn('captions.ass',cmd[cmd.index('-vf')+1])
             timing=json.loads((root/'caption-timing.json').read_text())
-            self.assertTrue(timing['estimated'])
+            self.assertFalse(timing['estimated'])
             words=timing['words']
-            self.assertEqual([w['text'] for w in words],['First','line','Second','line'])
+            self.assertEqual([w['text'] for w in words],['FIRST','LINE','SECOND','LINE'])
             self.assertEqual(words[0]['start'],1)
             self.assertEqual(words[2]['start'],6)
             self.assertLessEqual(words[-1]['end'],8)
             self.assertIn('\\p1',(root/'captions.ass').read_text())
 
     def test_speech_never_silently_cuts_a_long_paragraph(self):
-        with patch.object(audio,'audio_duration',return_value=20),patch.object(audio.subprocess,'run') as run:
-            with self.assertRaises(ValueError):audio.fit_speech('voice.mp3','result.wav',5)
-            run.assert_not_called()
+        with patch.object(audio,'audio_duration',return_value=20),patch.object(audio.subprocess,'run') as run, \
+             patch.object(audio.imageio_ffmpeg,'get_ffmpeg_exe',return_value='ffmpeg'):
+            self.assertEqual(audio.fit_speech('voice.mp3','result.wav',5),20)
+            command=run.call_args.args[0]
+            self.assertIn('atrim=duration=20.00000000',command[command.index('-af')+1])
+            self.assertNotIn('atempo',command[command.index('-af')+1])

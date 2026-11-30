@@ -6,7 +6,7 @@ Luồng hoạt động: **prompt/nội dung trong Codex → mô tả cảnh JSON
 
 ## Giao diện tạo video — Frame Studio
 
-Font, nhạc/âm lượng, lựa chọn voice, tỷ lệ khung hình, độ phân giải, FPS, samples và các lựa chọn tạo asset được tự lưu khi người dùng thay đổi. Mặc định video nằm trong `studio-data/preferences.json`, độc lập với từng dự án; kết quả AI và việc mở dự án cũ không ghi đè mặc định này. Trình duyệt giữ các thay đổi chưa đồng bộ để khôi phục nếu đóng trang ngay hoặc máy chủ cũ đang bận; lần kết nối máy chủ mới tiếp theo sẽ đồng bộ. Dự án mới dùng các lựa chọn đã lưu.
+Nhạc/âm lượng, lựa chọn voice, tỷ lệ khung hình, độ phân giải, FPS, samples và các lựa chọn tạo asset được tự lưu khi người dùng thay đổi. Mặc định video nằm trong `studio-data/preferences.json`, độc lập với từng dự án; kết quả AI và việc mở dự án cũ không ghi đè mặc định này. Trình duyệt giữ các thay đổi chưa đồng bộ để khôi phục nếu đóng trang ngay hoặc máy chủ cũ đang bận; lần kết nối máy chủ mới tiếp theo sẽ đồng bộ. Dự án mới dùng các lựa chọn đã lưu.
 
 ### Tạo asset từ ảnh
 
@@ -29,6 +29,8 @@ Chạy `start-studio.cmd` (nhấp đúp trên Windows), rồi mở **http://127.
 Trong Studio:
 
 Tab **Âm thanh** cho phép dùng lời thoại **Theo prompt**, tải **File có sẵn** hoặc nhập lời với **Voice AI**. Hai chế độ thủ công dùng một track giọng đọc bắt đầu từ đầu video. Chọn **Không voice** để chỉ xuất một track nhạc nền xuyên suốt và vẫn giữ lời thoại làm nội dung phụ đề nếu đã bật phụ đề.
+
+Phụ đề tự dùng **Montserrat Black, weight 900** đi kèm tool (giấy phép SIL OFL trong `codex_blender/resources/fonts/`), luôn **VIẾT HOA**, cỡ chữ lớn và cụm tối đa 4 từ. Nền cam bo tròn chỉ xuất hiện trong thời gian của từ đang được đọc, không kéo qua khoảng nghỉ. Không cần chọn hoặc tải font. Nội dung gửi TTS vẫn giữ nguyên cách viết gốc. Tool giữ mốc từ hợp lệ từ Edge/ElevenLabs và điều chỉnh theo tốc độ voice; nếu thiếu mốc hoặc không khớp chữ, tool căn trực tiếp audio với lời phụ đề bằng [Stable Whisper forced alignment](https://github.com/jianfch/stable-ts#alignment), chạy CPU trên máy. Model `base` được tải một lần vào `studio-data/models/caption-alignment`; audio không được gửi lên dịch vụ căn từ. Kết quả căn được lưu riêng, không ghi đè mốc gốc. Không căn được thì báo lỗi và giữ các khung render để tiếp tục; phụ đề không có voice vẫn dùng thời gian ước tính được đánh dấu trong `caption-timing.json`. Nội dung phụ đề cần đúng lời đọc; tiếng nền, phát âm hoặc bản chép lời sai có thể làm giảm độ chính xác. Kiểm tra bằng `scripts/qa_montserrat_captions.py`.
 
 Thư viện mới **Universal Core & Interior** có 180 asset từ hai ảnh tham khảo mới, tại `assets/generated/universal-interior-v1/`. Mỗi món có GLB, BLEND chỉnh sửa được, PNG và metadata; các mesh được đặt tên riêng, gốc giữa đáy. Mở `catalog.html` hoặc tìm `universal-interior-v1` trong Thư viện assets. Bộ khối, cơ khí, nội thất và bảy diorama là các diễn giải 3D theo ảnh, tĩnh và chưa có rig nhân vật. Thư viện cũ vẫn được giữ nguyên.
 
@@ -63,7 +65,7 @@ Lỗi `paid_plan_required` nghĩa là gói tài khoản chưa có quyền dùng 
 
 Đăng ký một giọng clone từ file mẫu bằng lệnh `.venv\Scripts\python.exe -m codex_blender.voice_clones --name "Tuấn Anh" --sample "ĐƯỜNG_DẪN_FILE_MẪU.mp3"`. Lệnh dùng ElevenLabs CLI, giữ bản sao mẫu trong `studio-data/voice-samples` và lưu trạng thái trong `studio-data/voice-clones.json`. Chỉ giọng có voice ID thật và không cần xác minh mới được chọn để tạo speech. Nếu tài khoản chưa có quyền Instant Voice Cloning, giọng xuất hiện ở trạng thái **Chưa clone**; chạy lại lệnh khi có quyền phù hợp sẽ cập nhật cùng mục giọng, không thêm mục trùng. Key và file mẫu không được gửi tới Codex.
 
-Giọng **Tuấn Anh** trong workspace này đã được chuyển sang VoiceStudio local, dùng mẫu người dùng cung cấp. Chọn **Âm thanh → Giọng đọc ưu tiên → Tuấn Anh**, rồi **Nghe thử giọng**. Bộ cài, model Q8, file mẫu WAV và bản chép lời nằm trong `D:\VoiceStudio`; không cần mở ứng dụng VoiceStudio hoặc đăng nhập ElevenLabs. Studio gọi trực tiếp binary OmniVoice GGUF đi kèm VoiceStudio bằng Vulkan trên GPU, tạo từng đoạn tuần tự để hạn chế thiếu bộ nhớ. Cấu hình đường dẫn riêng nằm trong mục `local` của `studio-data/voice-clones.json`, không gửi tới trình duyệt. Giữ thư mục trên ổ D khi di chuyển workspace. Model GGUF hiện tại chỉ dành cho mục đích phi thương mại theo [tài liệu engine VoiceStudio](https://github.com/debpalash/VoiceStudio/blob/v0.5.8/docs/engines/omnivoice-gguf.md). Engine chưa trả mốc từ; phụ đề dùng thời gian ước tính. Kiểm tra thực tế nút nghe thử và giải mã âm thanh bằng `.venv\Scripts\python.exe scripts/qa_local_voice_browser.py` khi Studio đang chạy.
+Giọng **Tuấn Anh** trong workspace này đã được chuyển sang VoiceStudio local, dùng mẫu người dùng cung cấp. Chọn **Âm thanh → Giọng đọc ưu tiên → Tuấn Anh**, rồi **Nghe thử giọng**. Bộ cài, model Q8, file mẫu WAV và bản chép lời nằm trong `D:\VoiceStudio`; không cần mở ứng dụng VoiceStudio hoặc đăng nhập ElevenLabs. Studio gọi trực tiếp binary OmniVoice GGUF đi kèm VoiceStudio bằng Vulkan trên GPU, tạo từng đoạn tuần tự để hạn chế thiếu bộ nhớ. Cấu hình đường dẫn riêng nằm trong mục `local` của `studio-data/voice-clones.json`, không gửi tới trình duyệt. Giữ thư mục trên ổ D khi di chuyển workspace. Model GGUF hiện tại chỉ dành cho mục đích phi thương mại theo [tài liệu engine VoiceStudio](https://github.com/debpalash/VoiceStudio/blob/v0.5.8/docs/engines/omnivoice-gguf.md). Engine chưa trả mốc từ; tool căn lời phụ đề với audio bằng model cục bộ trước khi ghép video. Kiểm tra thực tế nút nghe thử và giải mã âm thanh bằng `.venv\Scripts\python.exe scripts/qa_local_voice_browser.py` khi Studio đang chạy.
 
 Luồng dựng hỗ trợ nhiều cảnh 3D, nhóm bộ phận có khớp/pivot, transform, xuất hiện/ẩn đối tượng, camera keyframes và ánh sáng riêng từng cảnh. Mô hình GLB tĩnh không tự có rig; AI phải dựng bộ phận tách rời cho động tác cần khớp. Yêu cầu vượt khả năng dựng/âm thanh được báo lỗi thay vì âm thầm bỏ cảnh. Việc kiểm tra timeline và chuyển động không bảo đảm mọi chi tiết hình ảnh được diễn giải chính xác; xem preview trước khi render chất lượng cao.
 
@@ -82,6 +84,8 @@ Trước khi dựng, AI liệt kê các yếu tố hình ảnh từ prompt: bố
 Dự án được lưu trong `studio-data/projects/`; cài đặt thư viện ở `studio-data/settings.json`; render vẫn nằm trong `outputs/`. Các dữ liệu cục bộ này được bỏ qua bởi Git. Nhấn **Lưu dự án** trước khi đóng để giữ phần chỉnh sửa mới.
 
 Nếu render bị ngắt, bấm **Tiếp tục render** để chạy lại job đã lưu: giữ nguyên cảnh, âm thanh và thư mục assets của job, bỏ qua các khung PNG hoàn chỉnh, dựng lại các khung thiếu hoặc bị ghi dở rồi ghép MP4. **Xem render.log** mở log; lần chạy tiếp được nối vào log cũ. Thay đổi prompt hoặc cấu hình chỉ áp dụng khi tạo một job mới.
+
+Trong **Thư viện assets**, bấm **Xuất assets** để tải toàn bộ thư viện đang chọn thành `studio-assets.zip` (tối đa 2 GB). Trên máy khác, chọn thư mục thư viện rồi bấm **Nhập assets** và chọn gói ZIP đó. Gói giữ model GLB/Blender, preview, âm thanh, font, metadata, registry và recipe lắp ráp. File giống nhau được bỏ qua; nếu trùng đường dẫn nhưng khác nội dung, bộ nhập được lưu thành phiên bản riêng và cập nhật các tham chiếu trong JSON. Assets đang có được giữ nguyên. Đây là đồng bộ thủ công bằng gói ZIP; dự án, lịch sử render và cài đặt máy không nằm trong gói. Kiểm thử bằng `tests/test_asset_transfer.py` và `scripts/qa_asset_transfer.py`.
 
 ### Kiểm thử Studio
 
@@ -160,14 +164,16 @@ Ví dụ:
 - Màu sắc, chất liệu kim loại, độ nhám, ánh sáng studio và camera di chuyển.
 - Keyframe vị trí, góc xoay và tỉ lệ theo giây; một timeline cho mỗi video.
 - Rig xương Blender cho nhân vật hình khối: armature, vertex weights cứng và pose keyframes; camera perspective hoặc orthographic.
-- Tự chọn font trên máy có đủ dấu tiếng Việt; nhạc theo từng đoạn và hiệu ứng chim hót, ruồi vo ve, nước nhỏ giọt được tổng hợp theo phong cách hoạt hình.
+- Dùng Montserrat Black đi kèm có đủ dấu tiếng Việt; nhạc theo từng đoạn và hiệu ứng chim hót, ruồi vo ve, nước nhỏ giọt được tổng hợp theo phong cách hoạt hình.
 - Nếu bật **Lưu assets mới có khả năng tái sử dụng**, Blender thử xuất các vật thể tĩnh độc lập đã đánh dấu thành GLB trong `assets/generated/video-<job_id>/`. Cảnh vẫn render nếu không thể ghi cache. Người dùng có thể lưu thêm model từ video đã render.
 - Nhạc hoặc giọng đọc có sẵn; MP4 H.264/AAC, PNG preview và file `.blend` chỉnh sửa tiếp.
 - Job nền có trạng thái, tiến độ số frame, log lỗi; khởi động lại MCP không làm mất job đang chạy.
 
 Studio biên soạn prompt thành nhiều shot có geometry, rig và keyframes riêng; renderer thực thi JSON đã được kiểm tra. Chưa sinh footage chân thực, tự gắn xương và skin mềm cho mesh bất kỳ, hoặc điều khiển cửa sổ Blender đang mở. Studio tạo voice riêng; Blender renderer nhận file âm thanh. Render dùng máy cục bộ, thời gian phụ thuộc độ phức tạp và độ phân giải. Mỗi lần sửa/render tạo job mới để giữ lại kết quả trước.
 
-Renderer hiện dùng Cycles trên CPU, 16 samples với denoising để chạy được cả khi máy không có ngữ cảnh đồ họa. Có thể mở `.blend` để chỉnh chất lượng hoặc dùng GPU trong Blender.
+Renderer dùng Cycles, mặc định 16 samples với denoising. Khi tạo preview, render video hoặc tiếp tục render, tool tự chọn GPU tương thích: OptiX/CUDA (NVIDIA), HIP (AMD), oneAPI (Intel), Metal (Apple). Tool kiểm tra yêu cầu driver của Blender; nếu không có GPU phù hợp thì dùng CPU. Lỗi cấp phát bộ nhớ hoặc driver GPU được thử lại bằng CPU, giữ các khung hình đã hoàn tất. Thiết bị và lý do dùng CPU xuất hiện trong `render.log`; việc chọn GPU không đổi độ phân giải, FPS, samples hoặc âm thanh đã lưu.
+
+Kiểm tra thiết bị bằng `.venv\Scripts\python.exe scripts/check_render_device.py`. Có thể đặt biến môi trường `CODEX_BLENDER_DEVICE=CPU` trước khi mở Studio để dùng CPU, hoặc `CUDA`, `OPTIX`, `HIP`, `ONEAPI`, `METAL` để chọn backend; mặc định là `AUTO`. GPU chỉ tăng tốc phần render 3D; thời gian lập kế hoạch AI và tạo giọng nói phụ thuộc dịch vụ tương ứng. Tốc độ thực tế cần đo với cảnh của bạn, đặc biệt trên card ít VRAM.
 
 ## Chạy trực tiếp để kiểm tra
 
@@ -201,11 +207,25 @@ Tài liệu giao thức/cách kết nối: [OpenAI MCP](https://learn.chatgpt.co
 
 ## Universal procedural assets and restored voice
 
-See [PROCEDURAL_ASSETS.md](PROCEDURAL_ASSETS.md) for the reusable Blender library, registry, generic blueprint/description composition, animation and scene APIs, preview generation and validation commands. Voice controls support prompt narration, TTS and uploaded recordings again; new video defaults are 1080x1920 at 30 FPS. Existing user settings and original assets are preserved.
+See [PROCEDURAL_ASSETS.md](PROCEDURAL_ASSETS.md) for the reusable Blender library, registry, generic blueprint/description composition, animation and scene APIs, preview generation and validation commands. Voice controls support prompt narration, TTS and uploaded recordings; narration uses a natural speaking rate, punctuation-aware short pauses and measured audio duration. Shots and animation timelines extend as needed rather than speeding up or cutting speech. New video defaults are 1080x1920 at 30 FPS. Existing user settings and original assets are preserved.
 
 ### Merged local and GitHub workflows
 
 New and existing drafts default to `generation_workflow=prepared`: search the current library, assemble reusable parts, generate only missing assets, then stage shots with editable recipes and motion pivots. Completed validated assemblies remain reusable when the library grows.
+
+Khi bật **Tự động sửa lỗi assets và phân cảnh**, bước dựng asset tự gửi lỗi Blender và bản thiết kế thất bại về Codex, sửa riêng asset đó rồi xuất/kiểm tra lại; mặc định tối đa 3 lần sửa sau lần dựng đầu tiên. Asset đã hoàn thành được giữ nguyên. Bản thử nằm trong thư mục staging riêng, chỉ được đưa vào thư viện sau khi GLB, recipe, hierarchy, rig, file Blender và preview hợp lệ. Tiến trình tự chạy tiếp nếu sửa thành công. Nếu hết số lần sửa, các asset độc lập còn lại vẫn được chuẩn bị rồi tool báo rõ những asset chưa đạt; không bỏ qua vật thể bắt buộc để xuất video thiếu nội dung. Lỗi thiếu dung lượng, quyền ghi hoặc không chạy được Blender được báo ngay. Checkpoint giữ bản thiết kế, lỗi và số lần thử khi tạm dừng/tiếp tục.
+
+`python scripts/qa_asset_recovery.py` giả lập một lỗi xuất asset và phản hồi Codex, sau đó dùng Blender thật để xuất lại, nạp recipe, render chuyển động của rig và kiểm tra dùng lại asset đã hoàn thành. Kịch bản này dùng thư viện tạm dưới `outputs/`, không gọi Codex thật hoặc sửa assets gốc.
+
+Kiểm kê assets lưu riêng từng mục trong `inventory-state.json` của dự án. Khi một mục sai schema, thiếu số lượng hoặc mất file, các mục còn hợp lệ được giữ nguyên; Codex chỉ nhận mục lỗi để trả bản sửa theo token, rồi tool ghép và kiểm tra tại máy. Tên, ID và trích dẫn hợp lệ được giữ ổn định. Rà soát prompt chỉ trả các mục bổ sung hoặc lỗi cụ thể, không viết lại toàn bộ danh sách. Kết quả rà soát hoàn tất cũng được lưu để dùng lại khi tạm dừng/tiếp tục. Bản lưu cũ được kiểm tra từng mục để phục hồi phần còn tốt. Thư viện vẫn được đọc mới mỗi lần chạy; asset hoàn thành giữ nguyên, chỉ những mục chưa có hình mới tìm thêm trong thư viện vừa cập nhật. Lỗi còn lại sau giới hạn tự sửa được báo rõ cùng tiến độ đã giữ; không bỏ qua vật thể bắt buộc.
+
+Model và mức suy luận được tự chọn cho **từng lượt lập kế hoạch**, áp dụng cả dựng asset, tự sửa, viết kịch bản, dựng cảnh và kiểm tra ảnh. Asset/cảnh đơn giản ưu tiên `gpt-6-luna` với `medium`; đọc ảnh hoặc lắp ráp/phối hợp nhiều phần dùng `gpt-6.1-terra` với `low`/`medium`; rig mới, cơ cấu/cắt lớp phức tạp dùng Sol khả dụng với `medium`. Khi kiểm tra thất bại, tool nâng dần Luna → Terra → Sol, rồi mới tăng tới `high`; không tự chọn Max/Ultra. Chuyển động đơn giản trên rig đã có dùng Terra. Tool đọc model và mức suy luận hỗ trợ từ catalog CLI, bỏ qua model bị tài khoản từ chối và thử model còn khả dụng; lỗi quota/mạng vẫn giữ checkpoint. Các tham số chỉ ghi đè cho lệnh của tool, không sửa `~/.codex/config.toml`.
+
+Ưu tiên hình dễ nhận diện, đúng chức năng và chuyển động; giảm chi tiết trang trí, vật liệu phức tạp và keyframe thừa. Thumbnail asset mới dùng 256×256, 4 samples. Cảnh chỉ nhận recipe của các asset cần trong cảnh đó, giữ nguyên prompt, lời đọc và các ràng buộc. Những cảnh/asset đã kiểm tra vẫn dùng lại qua checkpoint.
+
+`planning.log` ghi lựa chọn model và lý do; `planner-usage.json` của dự án lưu số token thực tế do `codex exec --json` trả về, thời gian từng lượt và tổng theo model. Giao diện hiển thị model/mức suy luận và số liệu đã ghi nhận; lượt không có số token được đánh dấu thiếu số liệu. Đây là lựa chọn linh hoạt theo tác vụ, chạy Standard để tránh phụ phí tốc độ; không phải Flex processing API (có thể phải chờ lâu hơn). Chưa giả định tỷ lệ tiết kiệm hay tăng tốc cố định: cần so sánh số liệu thực tế trên cùng workload.
+
+`python scripts/qa_planner_routing.py` kiểm tra chọn model trên dữ liệu tạm bằng CLI giả lập; thêm `--live` để gửi hai yêu cầu nhỏ qua tài khoản Codex đang đăng nhập và ghi thời gian/token thật vào `outputs/planner-routing-qa-*/report.json`. Chế độ `--live` sử dụng quota Codex.
 
 The Assets settings also offer `generation_workflow=direct`, retaining GitHub's hybrid shot generation, rendered preview review and repair checkpoints. `full_ai` selects this direct compiler. Both workflows retain voice modes, karaoke captions, pause/resume and existing render frames. Switching workflow invalidates scene planning without deleting the earlier results.
 
@@ -215,7 +235,7 @@ Trong **Chế độ tạo Assets → Quy trình**, chọn **JSON local — khôn
 
 Định dạng là `{"format":"local-video-v1","scene":{...}}`. Tool kiểm tra schema, thời gian, hierarchy, đường dẫn, scale và chặn `mesh.program` trước khi xử lý hình học. Khi sai dữ liệu hoặc thiếu model, tool báo lỗi, không chuyển sang Codex. Thư viện được đọc lại mỗi lần kiểm tra. Có thể lắp vật thể chưa có từ các bộ phận, primitive và keyframe khai báo cụ thể; tool không tự hiểu tên hành động hay tạo model chỉ từ tên gọi. File hướng dẫn gốc: `codex_blender/local_video_prompt.txt`.
 
-Giữ các chế độ voice hiện có. Chọn Không voice hoặc file thu sẵn để chạy offline; auto/TTS có thể gọi dịch vụ giọng đọc và có chi phí riêng tùy nhà cung cấp. Lời đọc và thời lượng cần khớp; JSON không tự tạo timing từ chính xác khi chưa có dữ liệu âm thanh. Mẫu tủ lạnh chỉ là video xoay model để kiểm tra pipeline, chưa phải toàn bộ video giáo dục 10 cảnh.
+Giữ các chế độ voice hiện có. Chọn Không voice hoặc file thu sẵn để chạy offline; auto/TTS có thể gọi dịch vụ giọng đọc và có chi phí riêng tùy nhà cung cấp. JSON có thể đưa mốc cảnh ban đầu; khi tạo video, tool đo audio, thêm khoảng nghỉ ngắn theo dấu câu rồi dời timeline và animation theo thời lượng thật. Mẫu tủ lạnh chỉ là video xoay model để kiểm tra pipeline, chưa phải toàn bộ video giáo dục 10 cảnh.
 
 ```powershell
 .\.venv\Scripts\python.exe -m codex_blender.cli local-video examples/local-fridge.json --mode preview

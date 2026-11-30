@@ -7,15 +7,33 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import bpy
 from mathutils import Vector,Matrix
 import render_scene as R
+from render_device import configure_cycles_device, render_still
 from rigging import build_rigs
 from component_reuse import primitive_key, reuse_prototype
 
+def add_export_object(data, root, output_root=None):
+    source = root
+    if data['kind'] == 'model' and output_root is not None and (output_root/data['asset']).is_file():
+        source = output_root
+    obj = R.add_object(data, source, None)
+    # glTF exports meshes; bake renderable curves before measuring/exporting.
+    # Only the working scene changes; source models and the design stay intact.
+    if obj.type == 'CURVE':
+        bpy.ops.object.select_all(action='DESELECT')
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.convert(target='MESH')
+        obj = bpy.context.object
+    return obj
+
+
 def main(options):
     root=Path(options['root']);folder=Path(options['folder']);folder.mkdir(parents=True,exist_ok=True)
+    output_root=Path(options.get('output_root',root))
     design=options['design'];bpy.ops.wm.read_factory_settings(use_empty=True)
     authored={};owned={}
     for data in design['objects']:
-        obj=R.add_object(data,root,None);authored[data['name']]=obj
+        obj=add_export_object(data,root);authored[data['name']]=obj
         owned[data['name']]={obj,*obj.children_recursive}
     for data in design['objects']:
         if data['parent']:authored[data['name']].parent=authored[data['parent']]
@@ -32,10 +50,11 @@ def main(options):
             continue
         obj=authored[data['name']];parent=obj.parent;local=obj.matrix_basis.copy()
         key=primitive_key(data)
-        output=(root/'generated'/'shared-geometry'/f'{key}.glb') if key else folder/f'part-{index:03d}.glb'
+        existing=(root/'generated'/'shared-geometry'/f'{key}.glb') if key else None
+        output=(existing if existing.is_file() else output_root/'generated'/'shared-geometry'/f'{key}.glb') if key else folder/f'part-{index:03d}.glb'
         output.parent.mkdir(parents=True,exist_ok=True)
         if key and output.is_file():
-            relative=output.relative_to(root).as_posix()
+            relative=output.relative_to(root if output==existing else output_root).as_posix()
             prototypes.append(reuse_prototype(data,relative));component_paths.append(relative)
             continue
         partial=output.with_suffix('.partial.glb')
@@ -43,6 +62,8 @@ def main(options):
             obj.parent=None;obj.matrix_world=Matrix.Identity(4)
             bpy.context.view_layer.update();bpy.ops.object.select_all(action='DESELECT')
             points=[child.matrix_world@Vector(corner) for child in owned[data['name']] if child.type=='MESH' for corner in child.bound_box]
+            if not points:
+                raise ValueError(f"{data['name']}: no exportable geometry in component")
             lower=[min(p[i] for p in points) for i in range(3)];upper=[max(p[i] for p in points) for i in range(3)]
             for child in owned[data['name']]:child.select_set(True)
             bpy.context.view_layer.objects.active=obj
@@ -51,12 +72,12 @@ def main(options):
             partial.replace(output)
         finally:
             obj.parent=parent;obj.matrix_basis=local
-        relative=output.relative_to(root).as_posix();component_paths.append(relative)
+        relative=output.relative_to(output_root).as_posix();component_paths.append(relative)
         meta={'name':options['name']+' · '+data['name'],'description':design['description'],
               'source':'blender','tags':['auto-prepared','component',options['requirement']],
               'dimensions':[b-a for a,b in zip(lower,upper)],'local_bounds':[lower,upper],
-              'component_of':(folder/'assembly.glb').relative_to(root).as_posix(),
-              'reference_assets':design['reference_assets'],'preview':(folder/'preview.png').relative_to(root).as_posix()}
+              'component_of':(folder/'assembly.glb').relative_to(output_root).as_posix(),
+              'reference_assets':design['reference_assets'],'preview':(folder/'preview.png').relative_to(output_root).as_posix()}
         if key:
             meta.update(name='Shared '+data['kind'],
                         description='Reusable unit geometry; set color, scale and material per instance.',
@@ -65,12 +86,12 @@ def main(options):
         output.with_suffix('.asset.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
         prototype=reuse_prototype(data,relative) if key else prototype
         if not key:
-            prototype.update(kind='model',asset=relative,asset_nodes=[],asset_pivot=[0,0,0],recolor=None,transmission=0,bevel=0)
+            prototype.update(kind='model',mesh=None,curve=None,asset=relative,asset_nodes=[],asset_pivot=[0,0,0],recolor=None,transmission=0,bevel=0)
         prototypes.append(prototype)
     # Rebuild the full assembly with repetitions after exporting each reusable template once.
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    expanded=R.expand_objects(design['objects']);authored={}
-    for data in expanded:authored[data['name']]=R.add_object(data,root,None)
+    expanded=R.expand_objects(prototypes);authored={}
+    for data in expanded:authored[data['name']]=add_export_object(data,root,output_root)
     for data in expanded:
         if data['parent']:authored[data['name']].parent=authored[data['parent']]
     bpy.context.view_layer.update()
@@ -85,15 +106,20 @@ def main(options):
     (folder/'assembly.json').write_text(json.dumps(recipe,ensure_ascii=False,indent=2),encoding='utf-8')
     complete.with_suffix('.asset.json').write_text(json.dumps({'name':options['name'],'description':design['description'],
         'source':'blender','tags':['auto-prepared','assembly',options['requirement']],
-        'preview':(folder/'preview.png').relative_to(root).as_posix(),'reference_assets':design['reference_assets'],
-        'assembly_recipe':(folder/'assembly.json').relative_to(root).as_posix(),'rigged':bool(design['rigs']),
+        'preview':(folder/'preview.png').relative_to(output_root).as_posix(),'reference_assets':design['reference_assets'],
+        'assembly_recipe':(folder/'assembly.json').relative_to(output_root).as_posix(),'rigged':bool(design['rigs']),
         'component_assets':list(dict.fromkeys(component_paths))},ensure_ascii=False,indent=2),encoding='utf-8')
-    meshes=[o for o in bpy.context.scene.objects if o.type=='MESH']
+    # Imported models also keep hidden source meshes in the scene cache.
+    # Frame the authored assembly, excluding those unused library originals.
+    meshes={child for obj in authored.values() for child in {obj,*obj.children_recursive} if child.type=='MESH'}
     points=[o.matrix_world@Vector(c) for o in meshes for c in o.bound_box]
+    if not points:
+        raise ValueError('No exportable geometry in assembly')
     lo=Vector([min(p[i] for p in points) for i in range(3)]);hi=Vector([max(p[i] for p in points) for i in range(3)])
     center=(lo+hi)/2;radius=max((hi-lo).length/2,.15)
-    scene=bpy.context.scene;scene.render.engine='CYCLES';scene.cycles.samples=8
-    scene.cycles.use_denoising=True;scene.render.resolution_x=384;scene.render.resolution_y=384
+    scene=bpy.context.scene;scene.render.engine='CYCLES';scene.cycles.samples=4
+    configure_cycles_device(scene)
+    scene.cycles.use_denoising=True;scene.render.resolution_x=256;scene.render.resolution_y=256
     scene.render.resolution_percentage=100;scene.render.image_settings.file_format='PNG'
     scene.world=bpy.data.worlds.new('Preview world');scene.world.use_nodes=True
     scene.world.node_tree.nodes['Background'].inputs[0].default_value=(.22,.22,.22,1)
@@ -105,7 +131,7 @@ def main(options):
     camera=bpy.context.object;camera.data.lens=45;R.track(camera,center);scene.camera=camera
     scene.render.filepath=str(folder/'preview.png')
     bpy.ops.wm.save_as_mainfile(filepath=str(folder/'assembly.blend'))
-    bpy.ops.render.render(write_still=True)
+    render_still(scene)
     (folder/'result.json').write_text(json.dumps(recipe,ensure_ascii=False,indent=2),encoding='utf-8')
     print('PREPARED',options['requirement'],len(component_paths),'parts',flush=True)
 

@@ -1,0 +1,138 @@
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from codex_blender import director, studio
+from codex_blender.models import ShotDesign
+from codex_blender.planner_metrics import read_usage
+from tests.test_planner_policy import AVAILABLE
+
+
+class PlannerCallsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(self.temp)/'assets'
+        self.root.mkdir()
+        self.enterContext(patch.object(studio, 'DATA', Path(self.temp)/'data'))
+        self.enterContext(patch('codex_blender.planner_policy.model_catalog', return_value=AVAILABLE))
+        self.enterContext(patch('codex_blender.planner_policy._UNAVAILABLE', {}))
+        self.enterContext(patch.object(director, 'codex_command', return_value=['codex']))
+        self.draft = studio.Draft(prompt='A simple box', voice_mode='none')
+        self.pid = studio.create_project(self.draft)['id']
+        self.design = ShotDesign(objects=[{'name': 'box', 'kind': 'cube'}])
+
+    def call(self, validate=None, **options):
+        return director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+            {'requirement': {'label': 'Box', 'missing': 'Simple cube'}}, 'Return a box.',
+            'generate-box', validate, **options)
+
+    def successful(self, command, **kwargs):
+        Path(command[command.index('-o')+1]).write_text(self.design.model_dump_json(), encoding='utf-8')
+        kwargs['stdout'].write(json.dumps({'type': 'turn.completed', 'usage': {
+            'input_tokens': 1200, 'cached_input_tokens': 1000, 'output_tokens': 200,
+            'reasoning_output_tokens': 40}})+'\n')
+        return subprocess.CompletedProcess(command, 0)
+
+    def test_cli_uses_chosen_model_and_records_measured_usage(self):
+        with patch.object(director.subprocess, 'run', side_effect=self.successful) as run:
+            self.call()
+        command = run.call_args.args[0]
+        self.assertIn('--json', command)
+        self.assertIn('model="gpt-6-luna"', command)
+        self.assertIn('model_reasoning_effort="medium"', command)
+        self.assertIn('fewest reusable parts', run.call_args.kwargs['input'])
+        project = studio.read_project(self.pid)
+        self.assertEqual(project['planner_usage']['input_tokens'], 1200)
+        self.assertEqual(project['planner_usage']['cached_input_tokens'], 1000)
+        self.assertEqual(project['planner_usage']['output_tokens'], 200)
+        self.assertFalse(project['planner_current']['active'])
+
+    def test_invalid_output_escalates_model_on_the_same_stage(self):
+        checked = 0
+        def valid(design):
+            nonlocal checked
+            checked += 1
+            if checked == 1:
+                raise ValueError('Correct the geometry')
+        with patch.object(director.subprocess, 'run', side_effect=self.successful) as run:
+            self.call(valid, attempts=2)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn('model="gpt-6-luna"', run.call_args_list[0].args[0])
+        self.assertIn('model="gpt-6.1-terra"', run.call_args_list[1].args[0])
+        self.assertIn('PREVIOUS INVALID OUTPUT', run.call_args_list[1].kwargs['input'])
+        self.assertEqual(studio.read_project(self.pid)['planner_usage']['calls'], 2)
+
+    def test_model_rejection_automatically_tries_available_model(self):
+        commands = []
+        def run(command, **kwargs):
+            commands.append(command)
+            if len(commands) == 1:
+                kwargs['stdout'].write('The gpt-6-luna model is not supported when using Codex with a ChatGPT account.\n')
+                return subprocess.CompletedProcess(command, 1)
+            return self.successful(command, **kwargs)
+        with patch.object(director.subprocess, 'run', side_effect=run):
+            self.call(attempts=1)
+        self.assertEqual(len(commands), 2)
+        self.assertIn('model="gpt-6.1-terra"', commands[1])
+        self.assertEqual(studio.read_project(self.pid)['planner_usage']['unknown_usage_calls'], 1)
+
+    def test_usage_limit_does_not_start_additional_model_requests(self):
+        def run(command, **kwargs):
+            kwargs['stdout'].write('You have reached your usage limit.\n')
+            return subprocess.CompletedProcess(command, 1)
+        with patch.object(director.subprocess, 'run', side_effect=run) as worker:
+            with self.assertRaises(director.PlannerInterrupted):
+                self.call()
+        self.assertEqual(worker.call_count, 1)
+
+    def test_completed_checkpoint_is_reused_even_when_policy_catalog_changes(self):
+        with patch.object(director.subprocess, 'run', side_effect=self.successful) as worker:
+            first = self.call()
+            with patch('codex_blender.planner_policy.model_catalog', return_value={}):
+                second = self.call()
+        self.assertEqual(worker.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertEqual(studio.read_project(self.pid)['planner_usage']['calls'], 1)
+
+    def test_cached_response_rehydrates_incremental_state_before_validation(self):
+        captured=[]
+        def capture(raw):
+            captured.append(json.loads(raw))
+        def valid(value):
+            self.assertTrue(captured,'A cached patch must restore local rows before validation')
+        with patch.object(director.subprocess,'run',side_effect=self.successful) as worker:
+            self.call(valid,on_response=capture)
+            captured.clear()
+            self.call(valid,on_response=capture)
+        self.assertEqual(worker.call_count,1)
+        self.assertEqual(len(captured),1)
+
+    def test_timeout_retains_stats_and_does_not_burn_more_requests(self):
+        with patch.object(director.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['codex'], 1800)) as worker:
+            with self.assertRaises(director.PlannerInterrupted):
+                self.call()
+        self.assertEqual(worker.call_count, 1)
+        data = json.loads((studio.project_path(self.pid)/'planner-usage.json').read_text(encoding='utf-8'))
+        self.assertTrue(data['calls'][0]['timed_out'])
+        self.assertEqual(data['summary']['unknown_usage_calls'], 1)
+
+    def test_damaged_usage_history_does_not_discard_a_valid_plan(self):
+        (studio.project_path(self.pid)/'planner-usage.json').write_text(
+            '{"version":1,"calls":[{"interrupted":true}]}',encoding='utf-8')
+        with patch.object(director.subprocess,'run',side_effect=self.successful) as worker:
+            value=self.call()
+        self.assertEqual(value,self.design)
+        self.assertEqual(worker.call_count,1)
+        self.assertTrue(list(studio.project_path(self.pid).glob('*-checkpoint.json')))
+
+    def test_unknown_usage_is_not_reported_as_a_measured_zero(self):
+        self.assertEqual(read_usage('plain log, no metrics'), {})
+        self.assertEqual(read_usage('{"type":"turn.completed","usage":null}'), {})
+        self.assertEqual(read_usage('tokens used\n1,234\n'), {'reported_tokens': 1234})
+
+
+if __name__ == '__main__':
+    unittest.main()

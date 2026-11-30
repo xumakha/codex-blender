@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import urllib.error
@@ -14,6 +15,7 @@ from .config import asset_path, elevenlabs_command, ROOT
 
 ELEVENLABS_VOICE_ID = "gb30mYs9RQJGV3jqCOM2"
 ELEVENLABS_MODEL = "eleven_flash_v2_5"
+NARRATION_TIMING_VERSION = 2
 
 VOICES = [
     {"id": "vi-VN-NamMinhNeural", "name": "Nam Minh", "language": "Tiếng Việt", "gender": "Nam"},
@@ -220,19 +222,165 @@ def audio_duration(path):
 
 
 def fit_speech(source, destination, seconds):
+    """Keep speech at its generated speed; pad only when its slot is longer."""
     duration = audio_duration(source)
-    speed = max(1, duration / seconds)
-    if speed > 1.35:
-        raise ValueError(f"Lời đọc dài {duration:.1f}s nhưng chỉ có {seconds:.1f}s trong cảnh; cần sửa mốc hoặc rút lời đọc, không tự cắt mất nội dung")
-    # Pad shorter speech with silence; modest speedup fits exact slots without truncating words.
-    filters = f"atempo={speed:.8f},apad,atrim=duration={seconds},aresample=48000"
+    output_duration = max(duration, seconds)
+    filters = f"apad,atrim=duration={output_duration:.8f},aresample=48000"
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-y', '-i', str(source),
                     '-af', filters, '-c:a', 'pcm_s16le', str(destination)], check=True, timeout=120)
     from .captions import retime_words
-    retime_words(source, destination, speed)
+    retime_words(source, destination, 1)
+    return output_duration
+
+
+def _pause_after(text, paragraph=False):
+    stripped = text.rstrip()
+    if paragraph or "\n\n" in text:
+        return .6
+    if stripped.endswith('?'):
+        return .6
+    if stripped.endswith(('.', '!', '…')):
+        return .4
+    if stripped.endswith((',', ';', ':')):
+        return .2
+    return .2
+
+
+def narration_sentences(text):
+    """Split at sentence/paragraph breaks and commas between substantial clauses."""
+    paragraphs = re.split(r'\n\s*\n', text.strip())
+    result = []
+    for paragraph_index, paragraph in enumerate(paragraphs):
+        sentences = [part.strip() for part in re.split(r'(?<=[.!?…])\s+', paragraph) if part.strip()]
+        for sentence_index, sentence in enumerate(sentences):
+            paragraph_end = sentence_index == len(sentences)-1 and paragraph_index < len(paragraphs)-1
+            comma_parts = re.split(r'(?<=,)\s+', sentence)
+            pending = []
+            units = []
+            for index, part in enumerate(comma_parts):
+                pending.append(part.strip())
+                pending_words = len(' '.join(pending).split())
+                remaining_words = len(' '.join(comma_parts[index+1:]).split())
+                if index < len(comma_parts)-1 and pending_words >= 4 and remaining_words >= 4:
+                    units.append(' '.join(pending))
+                    pending = []
+            if pending:
+                units.append(' '.join(pending))
+            for unit_index, unit in enumerate(units):
+                result.append((unit, paragraph_end and unit_index == len(units)-1))
+    return result
+
+
+def _expand_narration_cues(scene):
+    for shot in scene.shots:
+        expanded = []
+        for cue in shot.narration:
+            old_fitted_clip = bool(cue.audio and re.fullmatch(r'cue-[0-9a-f]{24}-\d+\.wav',
+                Path(cue.audio).name))
+            if old_fitted_clip:
+                cue.audio = None
+            if cue.audio:
+                expanded.append(cue)
+                continue
+            sentences = narration_sentences(cue.text)
+            if len(sentences) == 1:
+                sentence, paragraph_end = sentences[0]
+                cue.text = sentence
+                cue.paragraph_break_after = cue.paragraph_break_after or paragraph_end
+                expanded.append(cue)
+                continue
+            for sentence, paragraph_end in sentences:
+                expanded.append(cue.model_copy(update={
+                    'text': sentence,
+                    'audio': None,
+                    'paragraph_break_after': paragraph_end,
+                }, deep=True))
+        shot.narration = expanded
+
+
+def _trailing_silence(path, duration):
+    """Measure an existing quiet tail so added punctuation pauses stay short."""
+    result = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-hide_banner', '-i', str(path),
+        '-af', 'silencedetect=noise=-55dB:d=0.04', '-f', 'null', '-'],
+        capture_output=True, text=True, timeout=120)
+    starts = list(re.finditer(r'silence_start:\s*(\d+(?:\.\d+)?)', result.stderr))
+    if not starts:
+        return 0.0
+    last_start = starts[-1]
+    if any(match.start() > last_start.start()
+           for match in re.finditer(r'silence_end:\s*(\d+(?:\.\d+)?)', result.stderr)):
+        return 0.0
+    start = float(last_start.group(1))
+    if duration - start < .025:
+        return 0.0
+    return min(duration - start, duration)
+
+
+def add_natural_pause(source, destination, text, paragraph=False):
+    """Keep a short, punctuation-aware pause at the end of an unaltered TTS clip."""
+    duration = audio_duration(source)
+    target = _pause_after(text, paragraph)
+    existing = _trailing_silence(source, duration)
+    speech_end = max(0.0, duration - existing)
+    output_duration = speech_end + target
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-y', '-i', str(source),
+        '-af', f'atrim=duration={speech_end:.8f},asetpts=PTS-STARTPTS,apad=pad_dur={target:.8f},aresample=48000',
+        '-t', f'{output_duration:.8f}', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', str(destination)],
+        check=True, timeout=120)
+    from .captions import retime_words
+    retime_words(source, destination, 1)
+    return output_duration
+
+
+async def synthesize_narration(text, voice, rate, destination, word_timing=False, on_progress=None):
+    """Speak sentence-sized chunks and concatenate them with short measured pauses."""
+    destination = Path(destination)
+    folder = destination.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    segments = narration_sentences(text)
+    if not segments:
+        raise ValueError('Chưa có lời thuyết minh để đọc')
+    natural_paths = []
+    if on_progress:
+        on_progress(0, len(segments))
+    for index, (sentence, paragraph_end) in enumerate(segments, 1):
+        digest = hashlib.sha256(f'{voice}|{rate}|{sentence}'.encode()).hexdigest()[:24]
+        source = folder / f'cue-{digest}.mp3'
+        if not source.is_file() or not source.stat().st_size:
+            await synthesize(sentence, voice, rate, source, word_timing=word_timing)
+        suffix = 'paragraph' if paragraph_end else 'sentence'
+        natural = folder / f'cue-{digest}-natural-{NARRATION_TIMING_VERSION}-{suffix}.wav'
+        if not natural.is_file() or not natural.stat().st_size:
+            await asyncio.to_thread(add_natural_pause, source, natural, sentence, paragraph_end)
+        natural_paths.append(natural)
+        if on_progress:
+            on_progress(index, len(segments))
+
+    if len(natural_paths) == 1:
+        shutil.copyfile(natural_paths[0], destination)
+    else:
+        command = [imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-y']
+        for segment in natural_paths:
+            command += ['-i', str(segment)]
+        labels = ''.join(f'[{index}:a]' for index in range(len(natural_paths)))
+        graph = f'{labels}concat=n={len(natural_paths)}:v=0:a=1[a]'
+        subprocess.run(command + ['-filter_complex', graph, '-map', '[a]', '-ac', '2', '-ar', '48000',
+            '-c:a', 'pcm_s16le', str(destination)], check=True, timeout=120)
+
+    from .captions import load_words, save_words
+    words = []
+    offset = 0.0
+    for segment in natural_paths:
+        words.extend({**word, 'start': word['start']+offset, 'end': word['end']+offset}
+                     for word in load_words(segment))
+        offset += audio_duration(segment)
+    if words:
+        save_words(destination, words)
+    return destination, audio_duration(destination)
 
 
 async def synthesize_cues(scene, root, on_progress=None):
+    _expand_narration_cues(scene)
     total=sum(len(shot.narration) for shot in scene.shots)
     completed=0
     if on_progress:on_progress(0,total)
@@ -241,24 +389,128 @@ async def synthesize_cues(scene, root, on_progress=None):
     for shot in scene.shots:
         for cue in shot.narration:
             if cue.audio:
-                completed+=1
-                if on_progress:on_progress(completed,total)
-                continue
+                try:
+                    existing = asset_path(cue.audio, root)
+                except (OSError, ValueError):
+                    existing = None
+                old_fitted_clip = bool(re.fullmatch(r'cue-[0-9a-f]{24}-\d+\.wav', Path(cue.audio).name))
+                if (not old_fitted_clip and existing is not None and existing.is_file()
+                        and existing.stat().st_size):
+                    completed+=1
+                    if on_progress:on_progress(completed,total)
+                    continue
+                cue.audio = None
             digest = hashlib.sha256(f'{cue.voice_id}|{cue.rate}|{cue.text}'.encode()).hexdigest()[:24]
             source = folder / f'cue-{digest}.mp3'
             if not source.exists() or not source.stat().st_size:
                 await synthesize(cue.text, cue.voice_id, cue.rate, source, word_timing=scene.captions)
-            destination = folder / f'cue-{digest}-{round((cue.end-cue.start)*1000)}.wav'
+            suffix = 'paragraph' if cue.paragraph_break_after else 'sentence'
+            destination = folder / f'cue-{digest}-natural-{NARRATION_TIMING_VERSION}-{suffix}.wav'
             if not destination.exists() or not destination.stat().st_size:
-                await asyncio.to_thread(fit_speech, source, destination, cue.end-cue.start)
+                await asyncio.to_thread(add_natural_pause, source, destination, cue.text,
+                                        cue.paragraph_break_after)
             else:
                 from .captions import load_words, retime_words
                 if load_words(source) and not load_words(destination):
-                    source_duration = await asyncio.to_thread(audio_duration, source)
-                    retime_words(source, destination, max(1, source_duration/(cue.end-cue.start)))
+                    retime_words(source, destination, 1)
             cue.audio = destination.relative_to(root).as_posix()
             completed+=1
             if on_progress:on_progress(completed,total)
+
+
+def pace_plan_to_speech(plan, root):
+    """Expand shot boundaries to measured cue audio while preserving all motion time."""
+    shots = list(plan.shots)
+    old_bounds = [(shot.start, shot.end) for shot in shots]
+    additions = []
+    offset = 0.0
+    for shot, (old_start, old_end) in zip(shots, old_bounds):
+        previous_end = 0.0
+        for index, cue in enumerate(sorted(shot.narration, key=lambda item: (item.start, item.end))):
+            local_start = max(0.0, cue.start - old_start)
+            if index == 0:
+                local_start = min(local_start, .5)
+            else:
+                # Sentences remain consecutive; their punctuation-aware audio tail
+                # already contains the requested short pause.
+                local_start = previous_end
+            audio_path = asset_path(cue.audio, root) if cue.audio else None
+            if audio_path is None or not audio_path.is_file():
+                continue
+            clip_duration = audio_duration(audio_path)
+            cue.start = old_start + offset + local_start
+            cue.end = cue.start + clip_duration
+            previous_end = local_start + clip_duration
+        old_duration = old_end - old_start
+        new_duration = max(old_duration, previous_end)
+        if new_duration > old_duration and hasattr(shot, 'objects'):
+            animation_scale = new_duration / old_duration
+            for obj in shot.objects:
+                for key in obj.keyframes:
+                    key.time *= animation_scale
+            for rig in shot.rigs:
+                for bone in rig.bones:
+                    for key in bone.keyframes:
+                        key.time *= animation_scale
+            for key in shot.camera.keyframes:
+                key.time *= animation_scale
+        shot.start = old_start + offset
+        shot.end = shot.start + new_duration
+        delta = new_duration - old_duration
+        if delta > 0:
+            offset += delta
+        additions.append((old_end, offset))
+
+    def shifted(time):
+        extra = 0.0
+        for boundary, cumulative in additions:
+            if time >= boundary:
+                extra = cumulative
+            else:
+                break
+        return time + extra
+
+    for cue in [*plan.effects, *plan.music_cues]:
+        cue.start = shifted(cue.start)
+        cue.end = shifted(cue.end)
+    plan.duration += offset
+    return type(plan).model_validate(plan.model_dump())
+
+
+def extend_scene_to_audio(scene, audio_seconds):
+    """Lengthen a saved animation to cover longer voice without accelerating it."""
+    if audio_seconds <= scene.duration:
+        return scene
+    if audio_seconds > 3600:
+        raise ValueError('Lời đọc vượt giới hạn thời lượng video 3600 giây')
+    scale = audio_seconds / scene.duration
+
+    def scale_keys(objects, rigs, camera):
+        for obj in objects:
+            for key in obj.keyframes:
+                key.time *= scale
+        for rig in rigs:
+            for bone in rig.bones:
+                for key in bone.keyframes:
+                    key.time *= scale
+        for key in camera.keyframes:
+            key.time *= scale
+
+    if scene.shots:
+        for shot in scene.shots:
+            shot.start *= scale
+            shot.end *= scale
+            for cue in shot.narration:
+                cue.start *= scale
+                cue.end *= scale
+            scale_keys(shot.objects, shot.rigs, shot.camera)
+    else:
+        scale_keys(scene.objects, scene.rigs, scene.camera)
+    for cue in [*scene.effects, *scene.music_cues]:
+        cue.start *= scale
+        cue.end *= scale
+    scene.duration = audio_seconds
+    return type(scene).model_validate(scene.model_dump())
 
 
 def encode_video(path, spec, root):
@@ -310,13 +562,13 @@ def encode_video(path, spec, root):
         graph += [''.join(f'[m{i}]' for i in range(len(tracks)))+f'amix=inputs={len(tracks)}:duration=longest:normalize=0[m]']
     if voice and music:
         if spec.get("duck_music", True):
-            graph += ["[v]asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=300[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]"]
+            graph += ["[v]asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=300[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]"]
         else:
-            graph += ["[v][m]amix=inputs=2:normalize=0,alimiter=limit=0.95[a]"]
+            graph += ["[v][m]amix=inputs=2:normalize=0,alimiter=limit=0.95:latency=1[a]"]
     elif voice:
-        graph += ["[v]alimiter=limit=0.95[a]"]
+        graph += ["[v]alimiter=limit=0.95:latency=1[a]"]
     elif music:
-        graph += ["[m]alimiter=limit=0.95[a]"]
+        graph += ["[m]alimiter=limit=0.95:latency=1[a]"]
     if effects:
         has_mix = bool(voice or music)
         if has_mix:
@@ -324,26 +576,54 @@ def encode_video(path, spec, root):
         for index, effect in enumerate(effects):
             graph += [f"[{len(voices)+index+1}:a]aresample=48000,atrim=duration={effect['end']-effect['start']},asetpts=PTS-STARTPTS,volume={effect['volume']},adelay={round(effect['start']*1000)}:all=1[e{index}]"]
         inputs = ('[base]' if has_mix else '')+''.join(f'[e{i}]' for i in range(len(effects)))
-        graph += [inputs+f'amix=inputs={len(effects)+int(has_mix)}:duration=longest:normalize=0,alimiter=limit=0.95[a]']
+        graph += [inputs+f'amix=inputs={len(effects)+int(has_mix)}:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]']
     if graph:
         cmd += ["-filter_complex", ";".join(graph), "-map", "0:v:0", "-map", "[a]", "-c:a", "aac"]
     if spec.get("subtitles") or (spec.get('captions') and cues):
-        if not spec.get("font"):
-            raise ValueError("Chọn font TTF/OTF để xuất phụ đề tiếng Việt")
         import shutil
+        from .fonts import caption_font
         font_dir = path / 'caption-fonts'
         font_dir.mkdir(exist_ok=True)
         subtitle_font = font_dir / 'subtitle-font.ttf'
-        shutil.copyfile(asset_path(spec["font"], root), subtitle_font)
-        from .captions import load_words, word_events, write_ass, font_family
+        shutil.copyfile(caption_font(), subtitle_font)
+        from .captions import word_events, write_ass, font_family
         captions = [(spec['subtitles'], 0, duration, spec.get('voice_audio'))] if spec.get('subtitles') else [
             (cue['text'], cue['start'], cue['end'], cue.get('audio') if timed_voice else None) for cue in cues]
+        timeline_words = None
+        if spec.get('subtitles') and not spec.get('voice_audio') and timed_voice and cues:
+            from .caption_alignment import ensure_words, complete_timings
+            timeline_words = []
+            for cue in cues:
+                timeline_words.extend({**word, 'start': cue['start'] + word['start'],
+                                       'end': min(cue['end'], cue['start'] + word['end'])}
+                                      for word in ensure_words(asset_path(cue['audio'], root), cue['text'])
+                                      if cue['start'] + word['start'] < cue['end'])
+            if not complete_timings(spec['subtitles'], timeline_words):
+                # Align custom whole-video text against the voice stem, excluding music/effects.
+                stem = path / 'caption-voice.wav'
+                voice_cmd = [imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-y']
+                voice_graph = []
+                for index, (name, start, window) in enumerate(voices):
+                    voice_cmd += ['-i', str(asset_path(name, root))]
+                    voice_graph.append(f'[{index}:a]aresample=16000,apad,atrim=duration={window},'
+                                       f'asetpts=PTS-STARTPTS,adelay={round(start*1000)}:all=1[s{index}]')
+                voice_graph.append(''.join(f'[s{i}]' for i in range(len(voices))) +
+                                   f'amix=inputs={len(voices)}:duration=longest:normalize=0[stem]')
+                subprocess.run(voice_cmd + ['-filter_complex', ';'.join(voice_graph), '-map', '[stem]',
+                    '-ac', '1', '-ar', '16000', '-t', str(duration), str(stem)], check=True, timeout=120)
+                timeline_words = ensure_words(stem, spec['subtitles'])
         events, estimated = [], False
         for cue_index,(text, start, end, audio) in enumerate(captions):
-            words = load_words(asset_path(audio, root)) if audio and not music_only else []
+            if timeline_words is not None:
+                words = timeline_words
+            elif audio and not music_only:
+                from .caption_alignment import ensure_words
+                words = ensure_words(asset_path(audio, root), text)
+            else:
+                words = []
             cue_events = word_events(text, start, end, words)
             estimated = estimated or any(event['timing'] == 'estimated' for event in cue_events)
-            events.extend({**event,'cue':cue_index} for event in cue_events)
+            events.extend({**event,'text':event['text'].upper(),'cue':cue_index} for event in cue_events)
         write_ass(path/'captions.ass', events, spec['width'], spec['height'], font_family(subtitle_font),font_path=subtitle_font)
         (path/'caption-timing.json').write_text(json.dumps({'estimated': estimated, 'words': events}, ensure_ascii=False), encoding='utf-8')
         cmd += ['-vf', 'ass=filename=captions.ass:fontsdir=caption-fonts']

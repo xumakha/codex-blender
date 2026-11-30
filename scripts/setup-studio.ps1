@@ -9,7 +9,7 @@ if (-not (Test-Path -LiteralPath $pythonPath)) {
     else { & py -3 -m venv .venv }
     if ($LASTEXITCODE -ne 0) { throw 'Python 3.11+ is required. Install Python and run start-studio.cmd again.' }
 }
-& $pythonPath -c "import importlib.util, sys; sys.exit(0 if sys.version_info >= (3,11) and all(importlib.util.find_spec(name) for name in ['mcp','pydantic','imageio_ffmpeg','psutil','starlette','uvicorn','multipart','edge_tts','dotenv','PIL']) else 1)"
+& $pythonPath -c "import importlib.util, sys; sys.exit(0 if sys.version_info >= (3,11) and all(importlib.util.find_spec(name) for name in ['mcp','pydantic','imageio_ffmpeg','psutil','starlette','uvicorn','multipart','edge_tts','dotenv','PIL','stable_whisper','faster_whisper']) else 1)"
 if ($LASTEXITCODE -ne 0) {
     Write-Host 'Installing Studio dependencies...'
     & $pythonPath -m pip --use-feature=truststore install uv

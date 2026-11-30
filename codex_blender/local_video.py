@@ -55,7 +55,8 @@ def compile_document(text, root, defaults):
         data.setdefault(key, getattr(defaults, key))
     data['font'] = defaults.font or data.get('font')
     if data.get('captions') and not data['font']:
-        raise ValueError('Chọn font tiếng Việt trong tab đầu ra trước khi dùng captions=true.')
+        from .fonts import ensure_font
+        data['font'] = ensure_font(root)
     # Reuse validated shared unit geometry when it already exists in this library.
     paths = {model['path'] for model in models}
     for group in data.get('shots') or [data]:

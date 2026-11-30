@@ -42,23 +42,20 @@ async def main():
         await page.locator('#resolution').select_option('full')
         await page.locator('[data-tab="audio"]').click()
         await page.locator('#music-volume').fill('0.42')
-        fonts=await page.locator('#font option').evaluate_all('els=>els.map(e=>e.value).filter(Boolean)')
-        assert fonts
+        assert await page.locator('#font').count()==0
+        assert await page.locator('#upload-font').count()==0
         await page.locator('[data-tab="output"]').click()
-        await page.locator('#font').select_option(fonts[0])
         await page.wait_for_timeout(700)
         assert saved['video']['fps']==30 and saved['video']['width']==1920
-        assert saved['video']['music_volume']==.42 and saved['video']['font']==fonts[0]
+        assert saved['video']['music_volume']==.42
         await page.reload(wait_until='networkidle')
         assert await page.locator('#fps').input_value()=='30'
         assert await page.locator('#resolution').input_value()=='full'
-        assert await page.locator('#font').input_value()==fonts[0]
         assert float(await page.locator('#music-volume').input_value())==.42
         await page.locator('#new-project').click();await page.wait_for_timeout(300)
         assert await page.locator('#fps').input_value()=='30'
-        assert await page.locator('#font').input_value()==fonts[0]
         assert not errors,errors
-        result={'passed':True,'reload':True,'new_project':True,'font':True,'audio_volume':True,'resolution':True,'page_errors':errors}
+        result={'passed':True,'reload':True,'new_project':True,'fixed_caption_font':True,'audio_volume':True,'resolution':True,'page_errors':errors}
         (ROOT/'outputs'/'preferences-browser-validation.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
         print(json.dumps(result));await browser.close()
 

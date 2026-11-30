@@ -1,0 +1,251 @@
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from codex_blender import asset_recovery as recovery, studio
+from codex_blender.asset_generation import GeneratedAssembly, generate_missing
+from codex_blender.asset_preparation import PreparedRequirement
+from codex_blender.library import catalog
+from codex_blender.models import Object
+from codex_blender.process_control import ProcessPaused, ProjectDeleted
+
+
+def glb(path):
+    data = json.dumps({'asset': {'version': '2.0'}, 'meshes': [{'primitives': []}]}).encode()
+    data += b' '*(-len(data) % 4)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack('<4sIII4s', b'glTF', 2, 20+len(data), len(data), b'JSON')+data)
+
+
+class AssetRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)/'assets'
+        self.root.mkdir()
+        glb(self.root/'reference.glb')
+        self.models = [{'path': 'reference.glb', 'name': 'Reference'}]
+        self.data = Path(self.temp.name)/'data'
+        self.settings = patch.object(studio, 'DATA', self.data)
+        self.settings.start()
+        self.addCleanup(self.settings.stop)
+        self.draft = studio.Draft(prompt='A quill', max_repair_attempts=2)
+        self.pid = studio.create_project(self.draft)['id']
+        studio.save_project(self.pid, state='planning')
+        self.requirement = PreparedRequirement(id='quill', label='Quill', source='A quill', role='prop',
+            reason='Missing feather', missing='Build feather')
+        self.original = GeneratedAssembly(reference_assets=['reference.glb'], description='Original',
+            objects=[{'name': 'body', 'kind': 'cube'}])
+        self.fixed = self.original.model_copy(deep=True)
+        self.fixed.objects[0].kind = 'sphere'
+        self.context = patch('codex_blender.asset_generation.generation_context', return_value=(self.models, []))
+        self.context.start()
+        self.addCleanup(self.context.stop)
+
+    def run_asset(self, planner):
+        generate_missing(self.pid, self.draft, self.root, self.requirement, self.models, planner)
+
+    def exported(self, options, *args, **kwargs):
+        folder = Path(options['folder'])
+        folder.mkdir(parents=True, exist_ok=True)
+        glb(folder/'assembly.glb')
+        (folder/'assembly.blend').write_bytes(b'BLENDER-v500'+b'\0'*16)
+        (folder/'preview.png').write_bytes(b'\x89PNG\r\n\x1a\n'+b'\x00\x00\x00\x00IEND\xaeB`\x82')
+        recipe = {'objects': [Object(name='body', kind='model', asset='reference.glb').model_dump(mode='json')], 'rigs': []}
+        for name in ('assembly.json', 'result.json'):
+            (folder/name).write_text(json.dumps(recipe), encoding='utf-8')
+
+    def state(self):
+        return json.loads(next((studio.project_path(self.pid)/'asset-repairs').glob('*/state.json')).read_text(encoding='utf-8'))
+
+    def test_blender_failure_is_sent_back_to_codex_then_pipeline_continues(self):
+        planner = Mock(side_effect=[self.original, self.fixed])
+        failed = recovery.AssetExportError('ValueError: empty mesh', 'Traceback\nValueError: empty mesh')
+        calls = []
+        def export(options, *args, **kwargs):
+            calls.append(options)
+            if len(calls) == 1:
+                # Incomplete attempts must never become library models.
+                glb(Path(options['folder'])/'partial-result.glb')
+                raise failed
+            self.exported(options)
+        with patch.object(recovery, '_run_export', side_effect=export):
+            self.run_asset(planner)
+        self.assertEqual(planner.call_count, 2)
+        feedback = planner.call_args.args[4]['repair_feedback']
+        self.assertIn('empty mesh', feedback['blender_log'])
+        self.assertEqual(feedback['previous_design']['objects'][0]['kind'], 'cube')
+        self.assertEqual(self.requirement.missing, '')
+        self.assertEqual(self.state()['state'], 'completed')
+        self.assertNotIn('partial-result.glb', ' '.join(a['path'] for a in catalog(self.root)))
+        self.assertTrue((self.root/self.state()['output']/'assembly.glb').is_file())
+
+    def test_repeated_bad_design_does_not_render_again_and_stops_at_limit(self):
+        planner = Mock(return_value=self.original)
+        with patch.object(recovery, '_run_export', side_effect=recovery.AssetExportError('bad geometry')) as export:
+            with self.assertRaises(recovery.AssetRepairExhausted):
+                self.run_asset(planner)
+        self.assertEqual(planner.call_count, 3)  # Initial + two permitted repairs.
+        self.assertEqual(export.call_count, 1)
+        self.assertEqual(self.state()['state'], 'failed')
+        self.assertTrue(self.requirement.missing)
+        self.assertFalse((self.root/'generated/auto-prepared').exists())
+
+    def test_no_repairs_when_setting_is_disabled(self):
+        self.draft.auto_repair = False
+        planner = Mock(return_value=self.original)
+        with patch.object(recovery, '_run_export', side_effect=recovery.AssetExportError('bad geometry')):
+            with self.assertRaises(recovery.AssetRepairExhausted):
+                self.run_asset(planner)
+        self.assertEqual(planner.call_count, 1)
+
+    def test_invalid_export_is_repaired_even_when_blender_returns_success(self):
+        planner = Mock(side_effect=[self.original, self.fixed])
+        calls = 0
+        def export(options, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                Path(options['folder']).mkdir(parents=True)
+            else:
+                self.exported(options)
+        with patch.object(recovery, '_run_export', side_effect=export):
+            self.run_asset(planner)
+        self.assertEqual(calls, 2)
+        self.assertIn('preview', planner.call_args.args[4]['repair_feedback']['error'])
+
+    def test_disk_full_stops_without_wasting_codex_repairs(self):
+        planner = Mock(return_value=self.original)
+        with patch.object(recovery, '_run_export', side_effect=recovery.AssetExportError('disk full', blocked=True)):
+            with self.assertRaisesRegex(RuntimeError, 'disk full'):
+                self.run_asset(planner)
+        self.assertEqual(planner.call_count, 1)
+        self.assertEqual(self.state()['state'], 'blocked')
+
+    def test_gpu_failure_retries_cpu_without_another_planner_request(self):
+        planner = Mock(return_value=self.original)
+        calls = []
+        def export(options, *args, **kwargs):
+            calls.append(kwargs['force_cpu'])
+            if not kwargs['force_cpu']:
+                raise recovery.AssetExportError('GPU allocation failed', 'CUDA error: out of memory')
+            self.exported(options)
+        with patch.object(recovery, '_run_export', side_effect=export):
+            self.run_asset(planner)
+        self.assertEqual(calls, [False, True])
+        self.assertEqual(planner.call_count, 1)
+
+    def test_pause_after_export_resumes_from_saved_design_and_completed_files(self):
+        planner = Mock(return_value=self.original)
+        def export(options, *args, **kwargs):
+            self.exported(options)
+            studio.save_project(self.pid, pause_requested=True)
+        with patch.object(recovery, '_run_export', side_effect=export) as worker:
+            with self.assertRaises(ProcessPaused):
+                self.run_asset(planner)
+            studio.save_project(self.pid, pause_requested=False, state='planning')
+            self.run_asset(planner)
+        self.assertEqual(planner.call_count, 1)
+        self.assertEqual(worker.call_count, 1)
+        self.assertEqual(self.state()['cycle_attempt'], 1)
+        self.assertEqual(self.requirement.missing, '')
+
+    def test_completed_asset_is_reused_without_generation_or_export(self):
+        planner = Mock(return_value=self.original)
+        with patch.object(recovery, '_run_export', side_effect=self.exported):
+            self.run_asset(planner)
+        self.requirement.missing = 'Build feather'
+        self.requirement.objects = []
+        with patch.object(recovery, '_run_export') as worker:
+            self.run_asset(planner)
+        self.assertEqual(planner.call_count, 1)
+        worker.assert_not_called()
+        self.assertEqual(self.requirement.missing, '')
+
+    def test_invalid_rig_in_export_is_not_published(self):
+        planner = Mock(return_value=self.original)
+        def export(options, *args, **kwargs):
+            self.exported(options)
+            folder = Path(options['folder'])
+            data = json.loads((folder/'result.json').read_text(encoding='utf-8'))
+            data['objects'][0]['parent'] = 'missing_parent'
+            for name in ('result.json', 'assembly.json'):
+                (folder/name).write_text(json.dumps(data), encoding='utf-8')
+        self.draft.auto_repair = False
+        with patch.object(recovery, '_run_export', side_effect=export):
+            with self.assertRaises(recovery.AssetRepairExhausted):
+                self.run_asset(planner)
+        self.assertFalse((self.root/'generated/auto-prepared').exists())
+
+    def test_subprocess_feedback_uses_only_current_attempt_log(self):
+        work = Path(self.temp.name)/'work'
+        work.mkdir()
+        (studio.project_path(self.pid)/'asset-generation.log').write_text('OLD OTHER ASSET ERROR', encoding='utf-8')
+        options = {'root': str(self.root), 'folder': str(work/'out'), 'requirement': 'quill'}
+        def failed(command, **kwargs):
+            kwargs['stdout'].write('Traceback\nValueError: CURRENT ASSET ERROR\n')
+            kwargs['stdout'].flush()
+            raise subprocess.CalledProcessError(1, command)
+        with patch.object(recovery, 'blender_command', return_value=['python']), \
+             patch.object(recovery.subprocess, 'run', side_effect=failed):
+            with self.assertRaises(recovery.AssetExportError) as failure:
+                recovery._run_export(options, work, self.pid)
+        self.assertIn('CURRENT ASSET ERROR', failure.exception.log)
+        self.assertNotIn('OLD OTHER ASSET', failure.exception.log)
+        self.assertIn('CURRENT ASSET ERROR', str(failure.exception))
+
+    def test_subprocess_timeout_can_be_sent_to_repair(self):
+        work = Path(self.temp.name)/'work'
+        work.mkdir()
+        options = {'root': str(self.root), 'folder': str(work/'out'), 'requirement': 'quill'}
+        with patch.object(recovery, 'blender_command', return_value=['python']), \
+             patch.object(recovery.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['python'], 600)):
+            with self.assertRaises(recovery.AssetExportError) as failure:
+                recovery._run_export(options, work, self.pid)
+        self.assertFalse(failure.exception.blocked)
+
+    def test_missing_result_manifest_is_a_repairable_export_error(self):
+        def export(options, *args, **kwargs):
+            self.exported(options)
+            (Path(options['folder'])/'result.json').unlink()
+        self.draft.auto_repair = False
+        with patch.object(recovery, '_run_export', side_effect=export):
+            with self.assertRaises(recovery.AssetRepairExhausted):
+                self.run_asset(Mock(return_value=self.original))
+        self.assertEqual(self.state()['state'], 'failed')
+
+    def test_completed_export_survives_blender_shutdown_crash(self):
+        def export(options, *args, **kwargs):
+            self.exported(options)
+            raise recovery.AssetExportError('Blender crashed on shutdown')
+        planner = Mock(return_value=self.original)
+        with patch.object(recovery, '_run_export', side_effect=export):
+            self.run_asset(planner)
+        self.assertEqual(planner.call_count, 1)
+        self.assertEqual(self.requirement.missing, '')
+
+    def test_compressed_blend_export_is_accepted_without_regenerating_valid_asset(self):
+        def export(options, *args, **kwargs):
+            self.exported(options)
+            (Path(options['folder'])/'assembly.blend').write_bytes(b'\x28\xb5\x2f\xfd'+b'\0'*32)
+        planner = Mock(return_value=self.original)
+        with patch.object(recovery, '_run_export', side_effect=export):
+            self.run_asset(planner)
+        self.assertEqual(planner.call_count, 1)
+        self.assertEqual(self.requirement.missing, '')
+
+    def test_deleting_project_during_export_never_starts_another_repair(self):
+        planner = Mock(return_value=self.original)
+        with patch.object(recovery, '_run_export', side_effect=ProjectDeleted('deleted')):
+            with self.assertRaises(ProjectDeleted):
+                self.run_asset(planner)
+        self.assertEqual(planner.call_count, 1)
+        self.assertEqual(self.state()['history'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()

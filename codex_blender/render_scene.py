@@ -14,6 +14,7 @@ from pause_control import checkpoint
 from render_artifacts import complete_png, complete_blend
 from render_timing import record_frame, shot_review_frames
 from rigging import build_rigs
+from render_device import configure_cycles_device, render_still
 
 import bpy
 from mathutils import Vector, Matrix
@@ -28,7 +29,7 @@ def render_frames(scene, frames, offset=0):
         started = time.monotonic()
         scene.frame_set(frame)
         scene.render.filepath = str(target)
-        bpy.ops.render.render(write_still=True)
+        render_still(scene)
         record_frame(frames.parent, time.monotonic() - started)
 
 
@@ -293,9 +294,8 @@ def add_object(data, assets, font, mesh_cache=None):
 def build_scene(spec, assets, name, count):
     scene = bpy.data.scenes.new(name)
     bpy.context.window.scene = scene
-    # CPU Cycles works without a GUI or graphics context, including the bpy wheel.
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    configure_cycles_device(scene)
     scene.cycles.samples = spec.get("samples", 16)
     scene.cycles.use_denoising = True
     scene.render.use_persistent_data = True
@@ -417,7 +417,7 @@ def review_shot(spec, assets, output):
         if frame in frames:
             image = output / f'review-{frame:04d}.png'
             scene.render.filepath = str(image)
-            bpy.ops.render.render(write_still=True)
+            render_still(scene)
             if not complete_png(image):
                 raise RuntimeError(f'Incomplete shot preview at frame {frame}')
             images.append({'file': image.name, 'second': second})
@@ -506,13 +506,17 @@ def run(spec_path, assets_path, mode):
     if not scenes:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         scenes = prepare_scenes(spec, output, assets)
+    else:
+        # Device preferences are process-local and are not restored by opening a .blend.
+        for scene, _ in scenes:
+            configure_cycles_device(scene)
     first = scenes[0][0]
     bpy.context.window.scene = first
     first.frame_set(1)
     first.render.filepath = str(output / 'preview.png')
     if not complete_png(output / "preview.png"):
         checkpoint(output)
-        bpy.ops.render.render(write_still=True)
+        render_still(first)
     if mode == "video":
         for index, (scene, offset) in enumerate(scenes, 1):
             bpy.context.window.scene = scene

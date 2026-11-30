@@ -17,6 +17,14 @@ def write_glb(path):
     document+=b' '*((-len(document))%4)
     path.write_bytes(struct.pack('<4sIII4s',b'glTF',2,20+len(document),len(document),b'JSON')+document)
 
+
+def planner_result(value,validate,options):
+    if options.get('on_response'):
+        options['on_response'](value.model_dump_json())
+    validate(value)
+    return value
+
+
 class AssetPreparationTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
@@ -186,8 +194,10 @@ class AssetPreparationTests(unittest.TestCase):
         (path/'project.json').write_text(json.dumps({'id':pid,'draft':draft.model_dump(mode='json'),'state':'planning'}))
         missing=AssetPreparation(requirements=[{'id':'dragon','label':'Dragon','source':'A dragon','role':'prop',
             'reason':'Cannot assemble the required detailed skin','missing':'Chưa có bộ phận phù hợp'}])
-        def fake_planner(pid,draft,root,model,task,instructions,stage,validate):
-            self.assertIn(stage,('assets','assets-audit'));self.assertEqual(len(task['models']),3);validate(missing);return missing
+        def fake_planner(pid,draft,root,model,task,instructions,stage,validate,**kwargs):
+            self.assertIn(stage,('assets','assets-audit'));self.assertEqual(len(task['models']),3)
+            value=missing if stage=='assets' else model()
+            return planner_result(value,validate,kwargs)
         with patch.object(studio,'DATA',data),patch.object(director,'call_planner',side_effect=fake_planner) as planner, \
              patch('codex_blender.fonts.ensure_font',return_value='font.ttf'),patch.object(studio,'render_project') as render, \
              patch('codex_blender.asset_generation.generate_missing',side_effect=RuntimeError('Export failed')) as generate:
@@ -205,6 +215,37 @@ class AssetPreparationTests(unittest.TestCase):
         second=studio.Draft(prompt='Gear drive')
         self.assertEqual(signature(first),signature(second))
 
+    def test_exhausted_asset_does_not_discard_other_completed_assets(self):
+        from codex_blender.asset_recovery import AssetRepairExhausted
+        draft=studio.Draft(prompt='A dragon and grass')
+        with patch.object(studio,'DATA',self.root/'data'):
+            project=studio.create_project(draft)
+            pending=AssetPreparation(requirements=[
+                {'id':name,'label':name,'source':name,'role':'prop','reason':'Missing part',
+                 'missing':'Build missing geometry'} for name in ('dragon','grass')])
+            def planner(pid,draft,root,model,task,instructions,stage,validate,**kwargs):
+                self.assertIn(stage,('assets','assets-audit'))
+                value=pending if stage=='assets' else model()
+                return planner_result(value,validate,kwargs)
+            seen=[]
+            def generate(pid,draft,root,requirement,*args):
+                seen.append(requirement.id)
+                if requirement.id=='dragon':raise AssetRepairExhausted('Dragon failed after repairs')
+                requirement.objects=[Object(name='grass',kind='model',asset='gear.glb')]
+                requirement.missing=''
+            with patch.object(director,'call_planner',side_effect=planner), \
+                 patch('codex_blender.fonts.ensure_font',return_value='font.ttf'), \
+                 patch('codex_blender.asset_generation.generate_missing',side_effect=generate):
+                studio.plan_scene(project['id'],draft,self.root)
+            saved=studio.read_project(project['id'])
+            self.assertEqual(seen,['dragon','grass'])
+            self.assertEqual(saved['state'],'error')
+            self.assertFalse(saved['asset_preparation']['ready'])
+            self.assertEqual(saved['asset_preparation']['requirements'][1]['missing'],'')
+            self.assertEqual(saved['asset_preparation']['requirements'][1]['objects'][0]['asset'],'gear.glb')
+            self.assertIn('Dragon failed',saved['error'])
+            self.assertFalse((studio.project_path(project['id'])/'screenplay.json').exists())
+
     def test_direct_auto_workflow_cannot_bypass_asset_preparation(self):
         draft=studio.Draft(prompt='Gear drive',generation_workflow='direct')
         with patch.object(director,'plan_project') as prepared, \
@@ -218,15 +259,15 @@ class AssetPreparationTests(unittest.TestCase):
         draft=studio.Draft(prompt='Gear drive and grass')
         (path/'project.json').write_text(json.dumps({'id':pid,'draft':draft.model_dump(mode='json'),'state':'planning'}))
         stages=[]
-        def planner(pid,draft,root,model,task,instructions,stage,validate):
+        def planner(pid,draft,root,model,task,instructions,stage,validate,**kwargs):
             stages.append(stage)
             value=self.prepared.model_copy(deep=True)
             if stage=='assets-audit':
-                value.requirements.append(type(value.requirements[0])(
+                self.assertEqual([row['id'] for row in task['retained_requirements']],['drive'])
+                value=model(additions=[type(value.requirements[0])(
                     id='grass',label='Grass',source='grass',role='setting',
-                    reason='Required ground cover',missing='Prepare missing grass'))
-            validate(value)
-            return value
+                    reason='Required ground cover',missing='Prepare missing grass')])
+            return planner_result(value,validate,kwargs)
         with patch.object(studio,'DATA',data),patch.object(director,'call_planner',side_effect=planner), \
              patch('codex_blender.fonts.ensure_font',return_value='font.ttf'), \
              patch('codex_blender.asset_generation.generate_missing') as generate, \
@@ -247,15 +288,21 @@ class AssetPreparationTests(unittest.TestCase):
         missing=AssetPreparation(requirements=[{'id':'drive','label':'Drive','source':'Gear drive',
             'role':'prop','reason':'Needs articulation','missing':'Moving part'}])
         stages=[]
-        def planner(pid,draft,root,model,task,instructions,stage,validate):
+        def planner(pid,draft,root,model,task,instructions,stage,validate,**kwargs):
             stages.append(stage)
             self.assertEqual(len(task['models']),1 if stage=='assets' else 3)
-            validate(missing);return missing
+            value=missing if stage=='assets' else model()
+            if stage=='assets-expanded':
+                unresolved=task['unresolved_requirements']
+                self.assertEqual(len(unresolved),1)
+                self.assertEqual(unresolved[0]['requirement'],missing.requirements[0].model_dump(mode='json'))
+                value=model(fixes=[{'token':unresolved[0]['token'],'requirement':unresolved[0]['requirement']}])
+            return planner_result(value,validate,kwargs)
         def generate(*args):
             self.assertEqual(stages,['assets','assets-expanded','assets-audit'])
             raise RuntimeError('Stop before Blender')
         with patch.object(studio,'DATA',data),patch.object(director,'call_planner',side_effect=planner), \
-             patch.object(director,'select_models',return_value=[self.models[0]]), \
+             patch('codex_blender.inventory_planning.select_models',return_value=[self.models[0]]), \
              patch('codex_blender.fonts.ensure_font',return_value='font.ttf'), \
              patch('codex_blender.asset_generation.generate_missing',side_effect=generate):
             studio.plan_scene(pid,draft,self.root)
@@ -271,15 +318,15 @@ class AssetPreparationTests(unittest.TestCase):
         pending=AssetPreparation(requirements=[{'id':'drive','label':'Drive','source':'Gear drive','role':'prop',
             'reason':'Need a custom housing variant','missing':'Generate housing and gear'}])
         stages=[]
-        def planner(pid,draft,root,model,task,instructions,stage,validate):
+        def planner(pid,draft,root,model,task,instructions,stage,validate,**kwargs):
             stages.append(stage)
-            value=pending if stage in ('assets','assets-audit') else self.plan if stage=='screenplay' else self.design
+            value=pending if stage=='assets' else model() if stage=='assets-audit' else self.plan if stage=='screenplay' else self.design
             if stage=='shot-01':
                 preflight=json.loads((path/'asset-preflight.json').read_text(encoding='utf-8'))
                 self.assertEqual(preflight['stage'],'all_shots')
                 self.assertTrue(preflight['ready'])
                 self.assertEqual(len(preflight['shots']),1)
-            validate(value);return value
+            return planner_result(value,validate,kwargs)
         def generate(pid,draft,root,requirement,models,planner):
             stages.append('generate')
             requirement.objects=self.prepared.requirements[0].objects

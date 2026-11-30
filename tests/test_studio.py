@@ -201,7 +201,10 @@ class StudioTests(unittest.TestCase):
             captured['cmd']=cmd;captured['task']=kwargs['input']
             output=Path(cmd[cmd.index('-o')+1])
             stages.append(output.name.split('-')[0])
-            if output.name.startswith('assets-'):
+            if output.name.startswith('assets-audit-'):
+                from codex_blender.inventory_planning import InventoryAudit
+                value=InventoryAudit()
+            elif output.name.startswith('assets-'):
                 from codex_blender.asset_preparation import AssetPreparation
                 value=AssetPreparation(requirements=[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','reason':'Matching blue box','objects':[{'name':'box','kind':'model','asset':'box.glb','location':[0,0,0]}]}])
             elif output.name.startswith('screenplay-'):
@@ -316,7 +319,7 @@ class StudioTests(unittest.TestCase):
         async def generate(text,voice,rate,destination):
             destination.write_bytes(b'generated audio')
         body={'voice':'vi-VN-NamMinhNeural','text':'Xin chào!','rate':0}
-        with patch.object(webapp,'synthesize',side_effect=generate) as synthesize:
+        with patch.object(webapp,'synthesize_narration',side_effect=generate) as synthesize:
             first=self.client.post('/api/voice-preview',json=body)
             self.assertEqual(first.status_code,200,first.text)
             second=self.client.post('/api/voice-preview',json=body)
@@ -335,7 +338,9 @@ class StudioTests(unittest.TestCase):
     def test_retime_and_audio_configuration(self):
         scene=SceneSpec(duration=5,objects=[{'name':'box','kind':'cube','keyframes':[{'time':5,'rotation':[0,0,90]}]}])
         draft=studio.Draft(scene=scene,duration=10,voice_mode='upload',voice_file='voice.wav',music='music.wav',voice_volume=.8,music_volume=.15)
-        result=studio.scene_for_render(draft)
+        (self.assets/'voice.wav').write_bytes(b'uploaded audio fixture')
+        with patch.object(audio,'audio_duration',return_value=8):
+            result=studio.scene_for_render(draft)
         self.assertEqual(result.objects[0].keyframes[0].time,10)
         self.assertEqual(result.voice_audio,'voice.wav')
         self.assertEqual(result.audio_mode,'full')

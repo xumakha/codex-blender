@@ -1,6 +1,6 @@
 export function createPreferences({$,api,toast,dimensions,getVoiceMode}){
   const key='frame-pending-preferences';
-  const fields=['fps','samples','font','music','music-volume','voice-id','voice-file','rate','voice-volume','duck-music','generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
+  const fields=['fps','samples','music','music-volume','voice-id','voice-file','rate','voice-volume','duck-music','generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
   const uiFields=['aspect','resolution','assetgen-mode','assetgen-limit','assetgen-style'];
   let pending;try{pending=JSON.parse(localStorage.getItem(key)||'{}');}catch{pending={};}
   let value={video:{},ui:{}},timer,queue=Promise.resolve(),serverAvailable=true;

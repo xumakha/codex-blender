@@ -30,12 +30,13 @@ class MusicOnlyTests(unittest.TestCase):
     def test_preparation_never_invokes_speech_or_builds_effect_tracks(self):
         with tempfile.TemporaryDirectory() as tmp:
             scene=background_only(self.scene())
+            draft=studio.Draft(voice_mode='tts')
             with patch.object(audio,'synthesize_cues',new_callable=AsyncMock) as cues, \
                  patch.object(audio,'synthesize',new_callable=AsyncMock) as voice, \
                  patch.object(studio,'submit',return_value={'id':'job'}), \
-                 patch.object(studio,'read_project',return_value={'jobs':[]}), \
+                 patch.object(studio,'read_project',return_value={'jobs':[],'draft':draft.model_dump(mode='json')}), \
                  patch.object(studio,'save_project') as save:
-                studio.prepare_and_render('pid',studio.Draft(voice_mode='tts'),scene,Path(tmp),'video')
+                studio.prepare_and_render('pid',draft,scene,Path(tmp),'video')
                 cues.assert_not_called();voice.assert_not_called()
                 self.assertEqual(save.call_args.kwargs['state'],'ready')
             self.assertEqual([p.name for p in (Path(tmp)/'audio-generated').iterdir()],['bed-v1-triumphant.wav'])

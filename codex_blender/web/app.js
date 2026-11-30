@@ -3,6 +3,7 @@ import {api} from './api.js';
 import {renderETA} from './render-eta.js';
 import {pipelineProgress,renderPipeline} from './pipeline-progress.js';
 import {createPreferences} from './preferences.js';
+import {initAssetTransfer} from './asset-transfer.js';
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -15,7 +16,7 @@ function toast(message, error=false) { $('toast').textContent=message; $('toast'
 const safe = fn => async (...args) => { try {await fn(...args);} catch(error) {toast(error.message,true);} };
 const numeric=['max-repair-attempts','fps','samples','rate','voice-volume','music-volume'];
 const generationFields=['generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
-const fields=[...generationFields,'title','prompt','fps','samples','voice-id','voice-file','narration','rate','voice-volume','music','music-volume','duck-music','subtitles','font'];
+const fields=[...generationFields,'title','prompt','fps','samples','voice-id','voice-file','narration','rate','voice-volume','music','music-volume','duck-music','subtitles'];
 function key(id){return id.replaceAll('-','_');}
 function markDirty(){ S.dirty=true; $('save-state').textContent='Chưa lưu'; renderAssetPreparation(); }
 function dimensions(){
@@ -126,7 +127,6 @@ function updateMetrics(){
 function setSelect(id, entries, blank){ const el=$(id),current=el.value; el.innerHTML=`<option value="">${esc(blank)}</option>`+entries.map(a=>`<option value="${esc(a.path)}">${esc(a.name)}</option>`).join('');el.value=current; }
 function populateAssetSelects(){
   const audio=S.assets.filter(a=>a.kind==='audio');setSelect('voice-file',audio,'Chọn file giọng đọc…');setSelect('music',audio,'Tự tạo một nhạc nền');
-  setSelect('font',S.assets.filter(a=>a.kind==='font'),'Chọn font hỗ trợ tiếng Việt…');
   setSelect('existing-reference',S.assets.filter(a=>a.kind==='image'&&!a.internal),'Chọn ảnh trong thư viện…');
 }
 function updateAudio(){
@@ -166,7 +166,7 @@ function updateProjectStatus(){
   const isBusy=busy();document.body.classList.toggle('busy',isBusy);
   for(const el of document.querySelectorAll('.editor input,.editor textarea,.editor select')) el.disabled=!!isBusy;
   updateGenerationSettings();
-  for(const id of ['save-project','generate','import-script','upload-voice','upload-music','upload-font','add-reference'])$(id).disabled=!!isBusy;
+  for(const id of ['save-project','generate','import-script','upload-voice','upload-music','add-reference'])$(id).disabled=!!isBusy;
   $('render-preview').disabled=isBusy||!p.draft.scene;$('render-video').disabled=isBusy||!p.draft.scene;
   $('generate').querySelector('span').textContent=p.state==='planning'?'Đang đọc prompt…':p.draft.scene?'Tạo lại video':'Tạo video';
   const activeScene=p.scene_current!==false?p.draft.scene:null;
@@ -210,8 +210,17 @@ function updateProjectStatus(){
   $('pause-render').disabled=!!S.controlPending||working==='pausing';
   $('pause-render').textContent=working==='paused'?'Tiếp tục':working==='pausing'?'Đang chờ tạm dừng…':'Tạm dừng toàn bộ';
   const descriptions={planning:'Đang đọc kịch bản, ảnh tham khảo và chọn tài nguyên phù hợp.',preparing_audio:'Dịch vụ giọng đọc online đang xử lý phần thuyết minh.',exporting:'Tạo GLB và ảnh thumbnail trong thư viện cố định.',rendering:'Bạn có thể chuyển sang thư viện; render tiếp tục chạy trên máy.',queued:'Tác vụ chạy nền. Tiến độ sẽ tự cập nhật.',encoding:'Ghép voice, nhạc nền và phụ đề theo cấu hình đã chọn.',completed:'Kết quả được lưu trên máy và có thể tải về bên dưới.'};
-  Object.assign(descriptions,{pausing:'Đang lưu bước hiện tại trước khi dừng. Yêu cầu AI đã gửi vẫn có thể dùng token; tool sẽ không bắt đầu bước tiếp theo.',paused:'Tiến độ đã lưu. Bạn có thể đổi AI trong cấu hình Codex CLI rồi bấm Tiếp tục. Các bước đã xong được giữ lại.'});
+  Object.assign(descriptions,{pausing:'Đang lưu bước hiện tại trước khi dừng. Yêu cầu AI đã gửi vẫn có thể dùng token; tool sẽ không bắt đầu bước tiếp theo.',paused:'Tiến độ đã lưu. Bấm Tiếp tục để xử lý bước đang dở. Các bước đã xong được giữ lại.'});
   $('status-detail').textContent=(!p.pause_requested&&p.state==='planning'?p.planning_detail:null)||descriptions[working]||'';
+  const planner=p.planner_current,usage=p.planner_usage;
+  $('planner-info').hidden=!planner;
+  if(planner){
+    const count=usage?.calls||0,seconds=usage?.elapsed_seconds||0;
+    const measured=(usage?.input_tokens||0)+(usage?.output_tokens||0);
+    const tokens=measured?` · ${measured.toLocaleString('vi-VN')} token ghi nhận`:'';
+    $('planner-info').textContent=`AI: ${planner.model} · ${planner.effort}${count?` · ${count} lượt · ${Math.round(seconds)} giây AI${tokens}`:''}`;
+    $('planner-info').title='Tự chọn model theo tác vụ, nâng mức khi cần sửa. Token lấy từ Codex; một số lượt lỗi có thể không trả số liệu. Thời gian AI không gồm Blender và tạo giọng đọc.';
+  }
   const error=p.error||job?.error;$('project-error').hidden=!error;$('project-error').textContent=error||'';
   const hasVideo=p.state!=='error'&&p.scene_current!==false&&job?.state==='completed'&&job?.artifacts?.['video.mp4'];
   const hasPreview=p.scene_current!==false&&job?.artifacts?.['preview.png'];
@@ -396,7 +405,7 @@ $('retry-render').onclick=safe(async()=>{
 for(const [id,mode] of [['render-preview','preview'],['render-video','video']])$(id).onclick=safe(async()=>{await saveDraft();S.project=await api(`/api/projects/${S.project.id}/render`,{method:'POST',body:{mode}});updateProjectStatus();});
 $('upload-references').onclick=()=>chooseFile('references',async path=>{await addReference(path);renderReferences();},true);
 $('add-reference').onclick=safe(()=>{if(!$('existing-reference').value)throw new Error('Chọn một ảnh trong thư viện');return addReference($('existing-reference').value);});
-for(const [id,category,select] of [['upload-voice','voices','voice-file'],['upload-music','music','music'],['upload-font','fonts','font']])$(id).onclick=()=>chooseFile(category,async path=>{S.project.draft[key(select)]=path;$(select).value=path;preferences.capture(select);markDirty();updateAudio();});
+for(const [id,category,select] of [['upload-voice','voices','voice-file'],['upload-music','music','music']])$(id).onclick=()=>chooseFile(category,async path=>{S.project.draft[key(select)]=path;$(select).value=path;preferences.capture(select);markDirty();updateAudio();});
 $('file-input').onchange=safe(async()=>{
   const category=S.fileCategory,handler=S.fileHandler;
   try{for(const file of [...$('file-input').files]){const path=await uploadFile(file,category);if(handler)await handler(path);}toast('Đã thêm tài nguyên');$('upload-dialog').close();await loadLibrary();}
@@ -409,6 +418,7 @@ $('preview-voice').onclick=safe(async()=>{
   try{toast('Đang tạo đoạn nghe thử…');const result=await api('/api/voice-preview',{method:'POST',body:{voice:$('voice-id').value,rate:Number($('rate').value),text:$('narration').value||'Xin chào! Đây là giọng đọc cho video của bạn.'}});$('tts-player').src=assetURL(result.path);$('tts-player').hidden=false;await $('tts-player').play();}finally{button.disabled=false;}
 });
 $('library-upload').onclick=()=>$('upload-dialog').showModal();
+initAssetTransfer({$,api,safe,loadLibrary});
 $('choose-library-file').onclick=()=>chooseFile($('upload-category').value,null);
 $('asset-search').oninput=renderLibrary;
 $('refresh-history').onclick=safe(loadHistory);
@@ -462,7 +472,13 @@ function renderPreparedAssets(){
   $('asset-preparation-panel').hidden=!inventory;
   if(!inventory)return;
   const items=inventory.requirements||[];
-  $('asset-preparation-title').textContent=`Bộ assets: ${items.length} vật thể/bối cảnh · ${inventory.ready?'Đã đủ':inventory.generation_state==='generating'?'Đang tự dựng phần còn thiếu':'Đang chuẩn bị'}`;
+  $('asset-preparation-title').textContent=`Bộ assets: ${items.length} vật thể/bối cảnh · ${inventory.ready?'Đã đủ':inventory.generation_state==='generating'?'Đang tự dựng phần còn thiếu':inventory.generation_state==='failed'?'Còn asset cần xử lý':'Đang chuẩn bị'}`;
   const names=new Map(S.assets.map(a=>[a.path,a.name]));
-  $('prepared-assets').innerHTML=items.map(r=>{const paths=[...new Set((r.objects||[]).filter(o=>o.kind==='model').map(o=>o.asset))];return `<p><strong>${esc(r.label)} × ${r.count}</strong><br>${r.missing?`Sẽ tự dựng: ${esc(r.missing)}`:paths.map(path=>esc(names.get(path)||path)).join(' · ')}<br><small>${esc(r.reason)}</small></p>`;}).join('');
+  $('prepared-assets').innerHTML=items.map(r=>{
+    const paths=[...new Set((r.objects||[]).filter(o=>o.kind==='model').map(o=>o.asset))];
+    const repair=S.project?.asset_repairs?.[r.id];
+    const labels={planning:'Đang dựng',repairing:'Đang tự sửa',exporting:'Đang xuất và kiểm tra',publishing:'Đang lưu',failed:'Đã hết số lần tự sửa',blocked:'Cần xử lý lỗi hệ thống'};
+    const status=r.missing&&repair&&labels[repair.state]?`<br><small>${esc(labels[repair.state])} · lần ${esc(repair.attempt)}/${esc(repair.max_attempts)}</small>`:'';
+    return `<p><strong>${esc(r.label)} × ${r.count}</strong><br>${r.missing?`Sẽ tự dựng: ${esc(r.missing)}`:paths.map(path=>esc(names.get(path)||path)).join(' · ')}${status}<br><small>${esc(r.reason)}</small></p>`;
+  }).join('');
 }

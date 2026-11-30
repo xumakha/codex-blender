@@ -115,6 +115,7 @@ class SpeechCue(Model):
     voice_id: str = "vi-VN-NamMinhNeural"
     rate: int = Field(default=0, ge=-50, le=100)
     audio: str | None = None
+    paragraph_break_after: bool = False
 
     @model_validator(mode="after")
     def interval(self):
@@ -285,6 +286,7 @@ class VideoPlan(Model):
     duck_music: bool = True
     unsupported: list[str] = Field(default_factory=list, max_length=30)
     warnings: list[str] = Field(default_factory=list, max_length=30)
+    natural_timing_applied: bool = False
     shots: list[ShotBrief] = Field(min_length=1, max_length=60)
 
     @model_validator(mode="after")

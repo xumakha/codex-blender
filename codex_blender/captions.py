@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import struct
 import unicodedata
+from difflib import SequenceMatcher
 from .jobs import write_json
 
 
@@ -60,26 +61,44 @@ def retime_words(source, destination, speed):
 
 
 def word_events(text, start, end, words=None):
-    """Use provider timing; legacy/uploaded audio falls back to weighted text timing."""
+    """Preserve measured anchors and label only interpolated words as estimated."""
     tokens = list(re.finditer(r'\S+', text))
     if not tokens or end <= start:
         return []
-    if words:
-        # Some providers emit more than one token per boundary. Keep the caption
-        # compact even in that case, while retaining the boundary's spoken window.
-        words = [event for word in words for event in word_events(
-            word['text'],word['start'],word['end'])]
+    expanded = []
+    for word in words or []:
+        if len(word['text'].split()) == 1:
+            expanded.append({**word, 'timing': word.get('timing', 'provider')})
+        else:
+            expanded.extend(word_events(word['text'], word['start'], word['end']))
+    words = expanded
     normalize = lambda value: re.sub(r'\W', '', unicodedata.normalize('NFC',value)).casefold()
-    if words and len(words) == len(tokens) and all(normalize(w['text']) == normalize(t[0]) for w,t in zip(words,tokens)):
-        result = []
-        for index, word in enumerate(words):
-            a = start + word['start']
-            # Hold briefly through the inter-word gap, but never through a long pause.
-            next_start = words[index+1]['start'] if index+1 < len(words) else word['end']+.1
-            b = start + min(next_start, word['end']+.15)
-            if a < end and b > a:
-                result.append({'text': tokens[index][0], 'start': a, 'end': min(end, b), 'timing': 'provider'})
-        return result
+    if words:
+        anchors = {}
+        matcher = SequenceMatcher(None, [normalize(t[0]) for t in tokens],
+                                  [normalize(w['text']) for w in words], autojunk=False)
+        for block in matcher.get_matching_blocks():
+            for offset in range(block.size):
+                index, source = block.a + offset, block.b + offset
+                word = words[source]
+                a = max(start, start + word['start'])
+                b = min(end, start + word['end'])
+                if source + 1 < len(words):
+                    b = min(b, start + words[source+1]['start'])
+                if b > a:
+                    anchors[index] = {'text': tokens[index][0], 'start': a, 'end': b,
+                                      'timing': word['timing']}
+        if anchors:
+            result, previous = [], 0
+            for index in [*sorted(anchors), len(tokens)]:
+                if index > previous:
+                    left = result[-1]['end'] if result else start
+                    right = anchors[index]['start'] if index in anchors else end
+                    result.extend(word_events(' '.join(t[0] for t in tokens[previous:index]), left, right))
+                if index in anchors:
+                    result.append(anchors[index])
+                previous = index + 1
+            return result
     weights = [max(1, len(re.sub(r'\W', '', token[0]))) + (2 if token[0][-1:] in '.,!?;:' else 0) for token in tokens]
     total, cursor, result = sum(weights), start, []
     for token, weight in zip(tokens, weights):
@@ -137,7 +156,7 @@ def caption_groups(events, measure, max_width, max_words=4):
 
 
 def ass_text(text):
-    return unicodedata.normalize('NFC',text).replace('\\','\uFF3C').replace('{','\uFF5B').replace('}','\uFF5D')
+    return unicodedata.normalize('NFC',text).upper().replace('\\','\uFF3C').replace('{','\uFF5B').replace('}','\uFF5D')
 
 
 def rounded_box(width,height,radius):
@@ -150,7 +169,8 @@ def rounded_box(width,height,radius):
 
 
 def write_ass(path, events, width, height, family, font_path=None):
-    size = max(16, round(width/19))
+    # Larger portrait text, with a height cap for landscape video.
+    size = max(22, round(min(width / 13.5, height / 10)))
     if font_path:
         from PIL import ImageFont
         font=ImageFont.truetype(str(font_path),size)

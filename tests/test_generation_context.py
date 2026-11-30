@@ -43,6 +43,14 @@ class GenerationContextTests(unittest.TestCase):
         self.assertEqual(len(compact),15)
         self.assertLessEqual(len(json.dumps(details)),300000)
 
+    def test_corrupt_reference_does_not_block_healthy_library_models(self):
+        import struct
+        models=[{'path':'broken.glb','name':'Food'}, {'path':'healthy.glb','name':'Food'}]
+        with patch('codex_blender.asset_generation.inspect_reference',
+                   side_effect=[struct.error('truncated GLB'), {'path':'healthy.glb','nodes':[]}]):
+            _,details=generation_context(SimpleNamespace(label='food',missing='food'),models,None)
+        self.assertEqual([item['path'] for item in details],['healthy.glb'])
+
 
 if __name__=='__main__':
     unittest.main()

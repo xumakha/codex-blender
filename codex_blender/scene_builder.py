@@ -63,6 +63,8 @@ def configure(root,*,view='isometric_45',light='soft_studio',width=1080,height=1
     lo,hi=bounds([root,*root.children_recursive]);center=(lo+hi)/2;radius=max((hi-lo).length/2,.3)
     scene=bpy.context.scene;scene.render.resolution_x=width;scene.render.resolution_y=height;scene.render.resolution_percentage=100;scene.render.fps=fps
     scene.render.engine='CYCLES';scene.cycles.samples=16;scene.cycles.use_denoising=True
+    from .render_device import configure_cycles_device
+    configure_cycles_device(scene)
     scene.view_settings.view_transform='AgX';scene.render.image_settings.file_format='PNG'
     cam=camera(view,target=center,radius=radius)
     if cam.data.type=='ORTHO':

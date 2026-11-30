@@ -146,21 +146,26 @@ def model_counts(objects):
     from .geometry import expand_objects
     return Counter(o['asset'] for o in expand_objects([o.model_dump(mode='json') for o in objects]) if o['kind']=='model')
 
+def validate_requirement(requirement,models,prompt,root):
+    """Validate one inventory entry without changing it or its valid siblings."""
+    allowed={m['path'] for m in models};original=' '.join(prompt.casefold().split())
+    if ' '.join(requirement.source.casefold().split()) not in original:raise ValueError(f'{requirement.label}: source phải trích nguyên văn prompt')
+    if requirement.missing:
+        if requirement.objects:raise ValueError(f'{requirement.label}: ghi thiếu asset thì không dùng model thay thế')
+        return
+    if not paths(requirement):raise ValueError(f'{requirement.label}: nếu đây là camera/âm thanh/thông số/điều cấm thì chuyển sang constraints; nếu là vật thể cần xuất hiện thì chọn model hoặc ghi missing')
+    check_models(requirement.objects,allowed,root)
+    validate_objects(requirement.objects,Camera(),1)
+    validate_rigs(requirement.rigs,requirement.objects,1)
+    if any(o.keyframes for o in requirement.objects):raise ValueError('Chưa tạo animation trong bước chuẩn bị assets')
+    if sum(model_counts(requirement.objects).values())<requirement.count:
+        raise ValueError(f'{requirement.label}: chưa chuẩn bị đủ số lượng {requirement.count}')
+
+
 def validate_preparation(preparation,models,prompt,root):
     if len({r.id for r in preparation.requirements})!=len(preparation.requirements):raise ValueError('Mã vật thể/bối cảnh phải riêng biệt')
-    allowed={m['path'] for m in models};original=' '.join(prompt.casefold().split())
     for requirement in preparation.requirements:
-        if ' '.join(requirement.source.casefold().split()) not in original:raise ValueError(f'{requirement.label}: source phải trích nguyên văn prompt')
-        if requirement.missing:
-            if requirement.objects:raise ValueError(f'{requirement.label}: ghi thiếu asset thì không dùng model thay thế')
-            continue
-        if not paths(requirement):raise ValueError(f'{requirement.label}: nếu đây là camera/âm thanh/thông số/điều cấm thì chuyển sang constraints; nếu là vật thể cần xuất hiện thì chọn model hoặc ghi missing')
-        check_models(requirement.objects,allowed,root)
-        validate_objects(requirement.objects,Camera(),1)
-        validate_rigs(requirement.rigs,requirement.objects,1)
-        if any(o.keyframes for o in requirement.objects):raise ValueError('Chưa tạo animation trong bước chuẩn bị assets')
-        if sum(model_counts(requirement.objects).values())<requirement.count:
-            raise ValueError(f'{requirement.label}: chưa chuẩn bị đủ số lượng {requirement.count}')
+        validate_requirement(requirement,models,prompt,root)
 
 def missing_assets(preparation):
     return [f'{r.label}: {r.missing}' for r in preparation.requirements if r.missing]

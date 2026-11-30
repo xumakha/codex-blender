@@ -105,7 +105,7 @@ def validate_design(design):
 
 def make_scene(design, name):
     # Ground/lights are staging only, excluded from the exported object names.
-    return SceneSpec(title=name, duration=1, fps=1, width=512, height=512, samples=16,
+    return SceneSpec(title=name, duration=1, fps=1, width=256, height=256, samples=4,
                      objects=design.objects, camera=design.camera, background=design.background, floor=design.floor)
 
 

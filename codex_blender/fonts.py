@@ -1,5 +1,5 @@
-"""Find a local font with Vietnamese glyphs and copy it into the asset library."""
-import os
+"""Bundled Montserrat Black for captions, with legacy scene font compatibility."""
+import hashlib
 from pathlib import Path
 import shutil
 import struct
@@ -10,6 +10,14 @@ from .config import asset_path
 
 LOCK = threading.Lock()
 VIETNAMESE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzĂăÂâĐđÊêÔôƠơƯư' + ''.join(map(chr, range(0x1EA0, 0x1EFA)))
+
+
+def caption_font():
+    """The packaged static Black instance works identically in Pillow, libass and Blender."""
+    path = Path(__file__).parent / 'resources' / 'fonts' / 'Montserrat-Black.ttf'
+    if not path.is_file():
+        raise RuntimeError('Thiếu font Montserrat Black đi kèm Studio. Cài lại bộ tool đầy đủ.')
+    return path
 
 
 def supports_vietnamese(path):
@@ -55,23 +63,15 @@ def ensure_font(root, preferred=None):
             raise ValueError('Font đã chọn thiếu ký tự tiếng Việt. Chọn font TTF/OTF hỗ trợ đầy đủ dấu.')
         return preferred
     with LOCK:
-        for path in sorted((root/'fonts').glob('*')):
-            if path.suffix.lower() in {'.ttf', '.otf'} and supports_vietnamese(path):
-                return path.relative_to(root).as_posix()
-        system = Path(os.environ.get('WINDIR', 'C:/Windows'))/'Fonts'
-        candidates = [system/'arial.ttf', system/'segoeui.ttf',
-                      Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
-                      Path('/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf')]
-        for source in candidates:
-            if supports_vietnamese(source):
-                folder = root/'fonts'
-                folder.mkdir(parents=True, exist_ok=True)
-                target = folder/('studio-vietnamese-'+source.name)
-                partial = target.with_name(target.name+'.'+uuid.uuid4().hex+'.partial')
-                try:
-                    shutil.copyfile(source, partial)
-                    partial.replace(target)
-                finally:
-                    partial.unlink(missing_ok=True)
-                return target.relative_to(root).as_posix()
-    raise ValueError('Chưa tìm thấy font tiếng Việt trên máy. Thêm font TTF/OTF hỗ trợ tiếng Việt vào thư viện.')
+        source = caption_font()
+        checksum = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
+        target = root / 'fonts' / f'Montserrat-Black-{checksum}.ttf'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.is_file():
+            partial = target.with_name(target.name + '.' + uuid.uuid4().hex + '.partial')
+            try:
+                shutil.copyfile(source, partial)
+                partial.replace(target)
+            finally:
+                partial.unlink(missing_ok=True)
+        return target.relative_to(root).as_posix()

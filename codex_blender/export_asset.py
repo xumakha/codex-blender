@@ -5,6 +5,8 @@ import sys
 import math
 import bpy
 from mathutils import Vector
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from render_device import configure_cycles_device, render_still
 
 args = sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else sys.argv[1:]
 data = json.loads(Path(args[0]).read_text(encoding="utf-8"))
@@ -69,6 +71,7 @@ camera.rotation_euler = (target-camera.location).to_track_quat("-Z","Y").to_eule
 camera.data.lens = 50
 scene.render.resolution_x = scene.render.resolution_y = 256
 scene.render.resolution_percentage = 100
-scene.cycles.samples = 8
+configure_cycles_device(scene)
+scene.cycles.samples = 4
 scene.render.filepath = str(output.with_suffix(".png"))
-bpy.ops.render.render(write_still=True)
+render_still(scene)

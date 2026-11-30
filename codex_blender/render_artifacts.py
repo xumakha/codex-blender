@@ -15,6 +15,8 @@ def complete_png(path):
 def complete_blend(path):
     try:
         with path.open('rb') as blend:
-            return blend.read(7) == b'BLENDER' and path.stat().st_size > 12
+            # Blender also writes compressed .blend files (Zstandard or legacy gzip).
+            header = blend.read(7)
+            return header.startswith((b'BLENDER', b'\x28\xb5\x2f\xfd', b'\x1f\x8b')) and path.stat().st_size > 12
     except OSError:
         return False

@@ -108,6 +108,9 @@ class LocalVideoTests(unittest.TestCase):
 
     def test_voice_selection_does_not_erase_structured_audio(self):
         scene, _ = local_video.compile_document(document(music_style='playful'), self.assets, self.draft)
+        (self.assets/'voices').mkdir()
+        (self.assets/'voices/recording.wav').write_bytes(b'uploaded audio fixture')
+        self.enterContext(patch('codex_blender.audio.audio_duration',return_value=2))
         for mode in ('auto', 'none', 'upload', 'tts'):
             draft = self.draft.model_copy(update={'scene':scene, 'voice_mode':mode,
                                                 'voice_file':'voices/recording.wav'})
@@ -116,9 +119,10 @@ class LocalVideoTests(unittest.TestCase):
             self.assertEqual(rendered.speech_enabled, mode == 'auto')
             self.assertEqual(rendered.voice_audio, 'voices/recording.wav' if mode == 'upload' else None)
 
-    def test_captions_need_a_real_font(self):
-        with self.assertRaisesRegex(ValueError, 'font'):
-            local_video.compile_document(document(captions=True), self.assets, self.draft)
+    def test_captions_automatically_use_bundled_montserrat(self):
+        scene, _ = local_video.compile_document(document(captions=True), self.assets, self.draft)
+        self.assertIn('Montserrat-Black', scene.font)
+        self.assertTrue((self.assets / scene.font).is_file())
 
 
 if __name__ == '__main__':
