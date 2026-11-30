@@ -30,7 +30,7 @@ class EdgeVoiceTests(unittest.TestCase):
             asyncio.run(audio.synthesize('Xin chào!','vi-VN-NamMinhNeural',20,destination,word_timing=True))
             self.assertEqual(len(calls),3)
             self.assertTrue(all(text=='Xin chào!' and voice=='vi-VN-NamMinhNeural' and
-                                kwargs=={'rate':'+20%','boundary':'WordBoundary'} for text,voice,kwargs in calls))
+                                kwargs=={'rate':'+20%','boundary':'WordBoundary','max_retries':0} for text,voice,kwargs in calls))
             self.assertEqual(destination.read_bytes(),b'complete')
             self.assertEqual(captions.load_words(destination),[{'text':'Xin','start':.1,'end':.3}])
             self.assertEqual(sleep.await_count,2)
@@ -67,3 +67,20 @@ class EdgeVoiceTests(unittest.TestCase):
             asyncio.run(audio.synthesize('Xin chào!','vi-VN-NamMinhNeural',0,destination))
             self.assertEqual(destination.read_bytes(),b'complete')
             self.assertEqual(len(calls),3)
+
+    def test_incomplete_stream_is_retried_without_publishing_truncated_audio(self):
+        calls=[]
+        class Communicate:
+            def __init__(self,*args,**kwargs):
+                self.attempt=len(calls)+1;calls.append(kwargs)
+            async def save(self,audio_file,metadata_file):
+                Path(audio_file).write_bytes(b'truncated' if self.attempt==1 else b'complete')
+                if self.attempt==1:
+                    raise edge_tts.exceptions.IncompleteAudio('Disconnected after partial audio',close_code=1006)
+        with tempfile.TemporaryDirectory() as tmp,patch('edge_tts.Communicate',Communicate), \
+             patch.object(audio.asyncio,'sleep',new_callable=AsyncMock):
+            destination=Path(tmp)/'voice.mp3'
+            asyncio.run(audio.synthesize('Xin chào!','vi-VN-NamMinhNeural',0,destination))
+            self.assertEqual(destination.read_bytes(),b'complete')
+            self.assertEqual(len(calls),2)
+            self.assertTrue(all(call['max_retries']==0 for call in calls))

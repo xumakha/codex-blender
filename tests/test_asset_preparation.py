@@ -320,7 +320,10 @@ class AssetPreparationTests(unittest.TestCase):
         stages=[]
         def planner(pid,draft,root,model,task,instructions,stage,validate,**kwargs):
             stages.append(stage)
-            value=pending if stage=='assets' else model() if stage=='assets-audit' else self.plan if stage=='screenplay' else self.design
+            if stage.startswith('screenplay'):
+                from tests.screenplay_fixtures import screenplay_result
+                return screenplay_result(self.plan,draft,task,stage,validate,kwargs)
+            value=pending if stage=='assets' else model() if stage=='assets-audit' else self.design
             if stage=='shot-01':
                 preflight=json.loads((path/'asset-preflight.json').read_text(encoding='utf-8'))
                 self.assertEqual(preflight['stage'],'all_shots')
@@ -339,7 +342,7 @@ class AssetPreparationTests(unittest.TestCase):
             studio.plan_scene(pid,draft,self.root)
         saved=json.loads((path/'project.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'],'ready',saved.get('error'))
-        self.assertEqual(stages,['assets','assets-audit','generate','screenplay','shot-01'])
+        self.assertEqual(stages,['assets','assets-audit','generate','screenplay-outline','screenplay-scenes-scene_01','shot-01'])
         self.assertTrue(saved['asset_preparation']['ready'])
 
     def test_generated_materials_and_native_details_are_authorized_with_library_references(self):

@@ -10,6 +10,7 @@ from codex_blender import director, studio
 from codex_blender.config import ROOT, validate_glb
 from codex_blender.mesh_program import build_mesh
 from codex_blender.models import ShotDesign, VideoPlan
+from tests.screenplay_fixtures import screenplay_result
 
 
 MESH = """vertices = [(cos(i*tau/12), sin(i*tau/12), 0) for i in range(12)]
@@ -58,12 +59,11 @@ class AutonomousVideoTests(unittest.TestCase):
         for mode in ('auto', 'library_first', 'full_ai'):
             with self.subTest(mode=mode):
                 def planner(pid, draft, root, model, task, prompt, stage, validate=None, **options):
-                    if stage == 'screenplay':
+                    if stage.startswith('screenplay'):
                         self.assertNotIn('assets', task)
                         self.assertEqual(options['images'], [])
                         value = VideoPlan(title='Ring', duration=1, style='3D', shots=[brief(1)])
-                        validate(value)
-                        return value
+                        return screenplay_result(value,draft,task,stage,validate,options)
                     if stage == 'shot-01':
                         self.assertEqual(task['assets'], [])
                         self.assertEqual(task['asset_generation_mode'], mode)
@@ -92,9 +92,8 @@ class AutonomousVideoTests(unittest.TestCase):
             director.validate_shot(value.shots[0], design, self.root, 'full_ai')
 
         def planner(pid, draft, root, model, task, prompt, stage, validate=None, **options):
-            if stage == 'screenplay':
-                validate(value)
-                return value
+            if stage.startswith('screenplay'):
+                return screenplay_result(value,draft,task,stage,validate,options)
             if stage == 'shot-01':
                 self.assertEqual(task['asset_generation_mode'], 'library_first')
                 return design
@@ -117,10 +116,9 @@ class AutonomousVideoTests(unittest.TestCase):
             struct.pack('<4sIII4s', b'glTF', 2, 20 + len(document), len(document), b'JSON') + document)
 
         def planner(pid, draft, root, model, task, prompt, stage, validate=None, **options):
-            if stage == 'screenplay':
+            if stage.startswith('screenplay'):
                 value = VideoPlan(title='Ring', duration=1, style='3D', shots=[brief(1)])
-                validate(value)
-                return value
+                return screenplay_result(value,draft,task,stage,validate,options)
             if stage == 'shot-01':
                 self.assertIn('sofa.glb', {item['path'] for item in task['assets']})
                 return mesh_design()
@@ -145,10 +143,9 @@ class AutonomousVideoTests(unittest.TestCase):
         seen_feedback = []
 
         def planner(pid, draft, root, model, task, prompt, stage, validate=None, **options):
-            if stage == 'screenplay':
+            if stage.startswith('screenplay'):
                 result = VideoPlan(title='Ring', duration=3, style='3D', shots=[brief(i) for i in (1, 2, 3)])
-                validate(result)
-                return result
+                return screenplay_result(result,draft,task,stage,validate,options)
             if stage.endswith('-review'):
                 issues = ['The grip is partly hidden'] if stage == 'shot-03-review' else []
                 return director.PreviewReview(issues=issues, warnings=[])

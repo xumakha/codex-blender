@@ -1,4 +1,4 @@
-const definitions=[['inventory','Kiểm tra prompt và thư viện','lượt'],['assets','Chuẩn bị assets','mục'],['screenplay','Lập kịch bản','bản'],['scenes','Dựng khung cảnh','cảnh'],['audio','Chuẩn bị âm thanh','phần'],['render','Render video','khung hình'],['encode','Ghép và xuất video','file']];
+const definitions=[['inventory','Kiểm tra prompt và thư viện','lượt'],['assets','Chuẩn bị assets','mục'],['screenplay','Lập kịch bản','cảnh'],['scenes','Dựng khung cảnh','cảnh'],['audio','Chuẩn bị âm thanh','phần'],['render','Render video','khung hình'],['encode','Ghép và xuất video','file']];
 export function pipelineProgress(project){
   const saved=project.progress||{}, job=project.job;
   const workflow=['planning','preparing_audio','exporting'].includes(project.state)||project.state==='paused';

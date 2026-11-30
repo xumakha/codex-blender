@@ -92,6 +92,13 @@ class PlannerPolicyTests(unittest.TestCase):
         choice = self.choice('screenplay', {'prompt': 'Story. '*1000})
         self.assertEqual((choice.model, choice.effort), ('gpt-6.1-terra', 'medium'))
 
+    def test_script_repair_uses_current_scene_instead_of_whole_story_difficulty(self):
+        task={'prompt':'Long global instructions. '*2000,'scenes':[{'id':'one','source':'A gear turns.'}]}
+        choice=self.choice('screenplay-scenes-one',task)
+        self.assertEqual((choice.model,choice.effort),('gpt-6-luna','medium'))
+        task['scenes'].append({'id':'two','source':'Another small scene'})
+        self.assertEqual(self.choice('screenplay-scenes-one-two',task).model,'gpt-6.1-terra')
+
     def test_small_inventory_patch_does_not_inherit_long_prompt_cost(self):
         task={'prompt':'Long story. '*2000,'invalid_requirements':[
             {'requirement':{'id':'paper','objects':[{'asset':'paper.glb'}]}}]}

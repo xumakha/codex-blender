@@ -42,7 +42,7 @@ cryptography==50.0.2
     # via pyjwt
 ctranslate2==4.9.1
     # via faster-whisper
-edge-tts==7.3.1
+edge-tts==7.4.1
     # via codex-blender (pyproject.toml)
 faster-whisper==1.2.1
     # via codex-blender (pyproject.toml)

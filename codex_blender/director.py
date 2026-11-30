@@ -645,18 +645,14 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
     plan_path = cache / f'{preparation_key}-screenplay.json'
     plan = load_plan(plan_path)
     if plan is None:
-        def validate_compact(value):validate_plan(complete_screenplay(value,preparation))
-        compact = call_planner(pid, draft, root, ScreenplayPlan, {**screenplay_context(common), "required_timeline": contract},
-            BRIEF+'\nReturn requirement_id for each physical element. Asset paths and rigged flags are resolved by the app from the prepared requirement; do not copy them into the output.',
-            "screenplay", validate_compact)
-        plan=complete_screenplay(compact,preparation)
-        validate_plan(plan)
+        from .screenplay_planning import plan_screenplay
+        plan = plan_screenplay(pid, draft, root, common, contract, call_planner, validate_plan, preparation)
     plan = apply_natural_narration_timing(pid, draft, plan, root)
     validate_plan(plan)
     plan_path.write_text(plan.model_dump_json(indent=2),encoding='utf-8')
     (path / "screenplay.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
     save_project(pid, screenplay=plan.model_dump(mode='json'), screenplay_signature=cache_key)
-    progress(pid,'screenplay',1,1)
+    progress(pid,'screenplay',len(plan.shots),len(plan.shots))
     asset_check=preflight_assets(preparation,models,draft.prompt,root,plan)
     write_json(path/'asset-preflight.json', {**asset_check, 'stage':'all_shots', 'source_signature':cache_key})
     shots = []
@@ -934,8 +930,8 @@ def plan_direct_project(pid, draft, root, auto_render=False, render_mode="video"
     plan_path = cache / 'screenplay.json'
     plan = load_plan(plan_path)
     if plan is None:
-        plan = call_planner(pid, draft, root, VideoPlan, {**common, 'required_timeline': contract},
-                            BRIEF_DIRECT, 'screenplay', validate_plan, images=references)
+        from .screenplay_planning import plan_screenplay
+        plan = plan_screenplay(pid, draft, root, common, contract, call_planner, validate_plan, images=references)
     plan = apply_natural_narration_timing(pid, draft, plan, root)
     validate_plan(plan)
     write_json(plan_path, plan.model_dump(mode='json'))

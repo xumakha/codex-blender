@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -54,7 +55,9 @@ async def synthesize(text, voice, rate, destination, word_timing=False):
     # Retain certificate verification while also trusting the operating system's
     # certificate store (needed for managed Windows network certificates).
     module = importlib.import_module("edge_tts.communicate")
-    module._SSL_CTX.load_default_certs()
+    ssl_context = getattr(module, 'SSL_CTX', None) or getattr(module, '_SSL_CTX', None)
+    if ssl_context is not None:
+        ssl_context.load_default_certs()
     destination = Path(destination)
     partial = destination.with_name(destination.stem+'.'+uuid.uuid4().hex+".partial.mp3")
     metadata = partial.with_suffix('.metadata.jsonl')
@@ -66,13 +69,17 @@ async def synthesize(text, voice, rate, destination, word_timing=False):
                 # Each retry needs a new Communicate instance: its stream can
                 # only be consumed once. Keep the selected voice and full text.
                 await asyncio.wait_for(edge_tts.Communicate(text, voice, rate=f"{rate:+d}%",
-                    boundary='WordBoundary' if word_timing else 'SentenceBoundary').save(
+                    boundary='WordBoundary' if word_timing else 'SentenceBoundary', max_retries=0).save(
                     str(partial),str(metadata) if word_timing else None),timeout=40)
                 if not partial.is_file() or not partial.stat().st_size:
                     raise edge_tts.exceptions.NoAudioReceived('Empty audio')
                 return
-            except (edge_tts.exceptions.NoAudioReceived,edge_tts.exceptions.WebSocketError,
+            except (edge_tts.exceptions.NoAudioReceived,edge_tts.exceptions.IncompleteAudio,
+                    edge_tts.exceptions.WebSocketError,
                     aiohttp.ClientError,TimeoutError) as exc:
+                logging.getLogger(__name__).warning('Edge TTS voice=%s attempt=%s/5 error=%s close_code=%s received=%s',
+                    voice, attempt+1, type(exc).__name__, getattr(exc,'close_code',None),
+                    getattr(exc,'received',()))
                 if isinstance(exc,aiohttp.ClientResponseError) and exc.status not in {429,500,502,503,504}:
                     raise RuntimeError(f'Microsoft Edge từ chối yêu cầu giọng {selected["name"]} (HTTP {exc.status}).') from None
                 if attempt==4:

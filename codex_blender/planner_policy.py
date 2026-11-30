@@ -65,7 +65,7 @@ def _text(value):
 def _purpose(stage, schema):
     if schema == 'PreviewReview' or stage.endswith('-review'):
         return 'review'
-    if stage == 'screenplay':
+    if stage.startswith('screenplay'):
         return 'screenplay'
     if stage.startswith('shot-'):
         return 'scene'
@@ -90,6 +90,10 @@ def _difficulty(purpose, task, has_images):
     if purpose in ('image_inventory', 'image_asset'):
         return 1, 'Đọc ảnh tham khảo và dựng hình đơn giản'
     if purpose == 'screenplay':
+        if task.get('scenes'):
+            if len(task['scenes']) == 1 and len(task['scenes'][0].get('source', '')) < 8000:
+                return 0, 'Viết hoặc sửa riêng một cảnh kịch bản'
+            return 1, 'Viết nhóm cảnh ngắn; timeline và asset do tool điền'
         contract = task.get('required_timeline', {})
         if len(contract.get('intervals', [])) > 12 or len(task.get('prompt', '')) > 24000:
             return 2, 'Kịch bản dài có nhiều ràng buộc thời gian'

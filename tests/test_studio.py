@@ -209,7 +209,10 @@ class StudioTests(unittest.TestCase):
                 value=AssetPreparation(requirements=[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','reason':'Matching blue box','objects':[{'name':'box','kind':'model','asset':'box.glb','location':[0,0,0]}]}])
             elif output.name.startswith('screenplay-'):
                 from codex_blender.director import ScreenplayPlan
+                from tests.screenplay_fixtures import screenplay_value
                 value=ScreenplayPlan(title='Box',duration=12,style='Library',shots=[{'title':'Rotate','start':0,'end':12,'setting':'Studio','actions':['Rotate the box'],'elements':[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','appearance':'Blue box','construction':'asset','requirement_id':'box'}]}])
+                task=json.loads(kwargs['input'].split('INPUT:\n',1)[1])
+                value=screenplay_value(value,'Hộp xanh',task,output.name.rsplit('-',1)[0])
             else:
                 value=ShotDesign(ground=False,objects=[{'name':'box','kind':'model','asset':'box.glb','keyframes':[{'time':12,'rotation':[0,0,90]}]}],bindings=[{'action_index':0,'objects':['box'],'elements':['box'],'start':0,'end':12}],element_bindings=[{'element_id':'box','objects':['box']}])
             output.write_text(value.model_dump_json(),encoding='utf-8')
@@ -220,7 +223,7 @@ class StudioTests(unittest.TestCase):
             render.assert_called_once_with(p['id'],'video')
         saved=studio.read_project(p['id'])
         self.assertEqual(saved['state'],'ready',saved.get('error'))
-        self.assertEqual(stages,['assets','assets','screenplay','shot'])
+        self.assertEqual(stages,['assets','assets','screenplay','screenplay','shot'])
         self.assertTrue(saved['asset_preparation']['ready'])
         self.assertIn(str(image),captured['cmd'])
         self.assertIn('art-direction references',captured['task'])
@@ -247,10 +250,12 @@ class StudioTests(unittest.TestCase):
             output = Path(cmd[cmd.index('-o') + 1])
             stage = output.name.rsplit('-', 1)[0]
             requests[stage] = (cmd, json.loads(kwargs['input'].split('INPUT:\n', 1)[1]))
-            if stage == 'screenplay':
+            if stage.startswith('screenplay'):
+                from tests.screenplay_fixtures import screenplay_value
                 value = VideoPlan(title='Box', duration=12, style='Soft voxel', shots=[
                     {'title': 'Rotate', 'start': 0, 'end': 12, 'setting': 'Studio', 'actions': ['Rotate the box'],
                      'elements': [{'id': 'box', 'label': 'Box', 'source': 'Hộp xanh', 'role': 'prop', 'appearance': 'Blue box'}]}])
+                value=screenplay_value(value,'Hộp xanh',requests[stage][1],stage)
             elif stage == 'shot-01':
                 value = ShotDesign(objects=[{'name': 'box', 'kind': 'cube', 'keyframes': [{'time': 12, 'rotation': [0, 0, 90]}]}],
                                    bindings=[{'action_index': 0, 'objects': ['box'], 'elements': ['box'], 'start': 0, 'end': 12}],
@@ -269,13 +274,14 @@ class StudioTests(unittest.TestCase):
             render.assert_called_once_with(p['id'], 'video')
         saved = studio.read_project(p['id'])
         self.assertEqual(saved['state'], 'ready', saved.get('error'))
-        self.assertEqual(list(requests), ['screenplay', 'shot-01', 'shot-01-review'])
-        self.assertIn(str(image), requests['screenplay'][0])
+        self.assertEqual(list(requests), ['screenplay-outline', 'screenplay-scenes-scene_01', 'shot-01', 'shot-01-review'])
+        self.assertIn(str(image), requests['screenplay-outline'][0])
+        self.assertIn(str(image), requests['screenplay-scenes-scene_01'][0])
         self.assertIn(str(image), requests['shot-01'][0])
         self.assertEqual(requests['shot-01-review'][0].count('-i'), 1)
         self.assertIn(str(preview), requests['shot-01-review'][0])
         self.assertEqual(saved['generation']['generated'], 1)
-        task = requests['screenplay'][1]
+        task = requests['screenplay-outline'][1]
         self.assertEqual(task['preferred_voice_id'], audio.ELEVENLABS_VOICE_ID)
         self.assertIn(audio.ELEVENLABS_VOICE_ID, {voice['id'] for voice in task['voices']})
         self.assertNotIn('duration', task)
