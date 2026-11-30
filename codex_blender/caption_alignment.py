@@ -15,7 +15,7 @@ from .jobs import write_json
 
 LOCK = threading.Lock()
 MODEL_NAME = 'base'
-ALIGNMENT_VERSION = 3
+ALIGNMENT_VERSION = 4
 _model = None
 
 
@@ -56,6 +56,21 @@ def get_model():
     return _model
 
 
+def transcribed_words(result, text):
+    """Accept acoustic recognition only when every spoken token matches the script."""
+    tokens = text.split()
+    words = result.all_words() if result is not None else []
+    normalize = lambda value: re.sub(r'\W', '', unicodedata.normalize('NFC', value)).casefold()
+    if len(words) != len(tokens) or any(normalize(word.word) != normalize(token)
+                                         for word, token in zip(words, tokens)):
+        raise RuntimeError('Lời nhận dạng chưa khớp đầy đủ với lời đọc')
+    measured = [{'text': token, 'start': float(word.start), 'end': float(word.end),
+                 'timing': 'transcribed'} for token, word in zip(tokens, words)]
+    if not complete_timings(text, measured):
+        raise RuntimeError('Mốc nhận dạng chưa đủ cho từng từ')
+    return measured
+
+
 def align_words(audio, text):
     # Pass decoded samples directly: no system ffmpeg installation or audio upload is needed.
     import numpy as np
@@ -87,7 +102,9 @@ def align_words(audio, text):
                 word['start'] = beginning + onset
     words = [word for word in words if word['end'] > word['start']]
     if not complete_timings(text, words):
-        raise RuntimeError('Lời phụ đề chưa khớp đầy đủ với voice')
+        # Recover collapsed words from an independent acoustic decode only
+        # when its complete transcript matches. Never invent missing timings.
+        return transcribed_words(model.transcribe(samples, language=language, verbose=None), text)
     return words
 
 

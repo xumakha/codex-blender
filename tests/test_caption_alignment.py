@@ -6,12 +6,28 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from codex_blender import caption_alignment as alignment, captions, fonts
 from codex_blender import audio
 
 
 class CaptionAlignmentTests(unittest.TestCase):
+    def test_transcription_recovery_preserves_measured_times_and_script_punctuation(self):
+        result = SimpleNamespace(all_words=lambda: [
+            SimpleNamespace(word=' xin', start=.24, end=.34),
+            SimpleNamespace(word=' chào,', start=.34, end=.66)])
+        words = alignment.transcribed_words(result, 'Xin chào!')
+        self.assertEqual([w['text'] for w in words], ['Xin', 'chào!'])
+        self.assertEqual([w['start'] for w in words], [.24, .34])
+        self.assertEqual({w['timing'] for w in words}, {'transcribed'})
+
+    def test_transcription_recovery_rejects_different_or_missing_spoken_words(self):
+        for words in [[], [SimpleNamespace(word='sai', start=.2, end=.4)],
+                      [SimpleNamespace(word='Xin', start=.2, end=.2)]]:
+            with self.subTest(words=words), self.assertRaises(RuntimeError):
+                alignment.transcribed_words(SimpleNamespace(all_words=lambda: words), 'Xin')
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

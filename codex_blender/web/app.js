@@ -139,7 +139,7 @@ function updateAudio(){
   $('voice-provider-note').textContent=voice?.provider==='elevenlabs'
     ?'ElevenLabs CLI dùng key trên máy để tạo voice. Giọng đã chọn cần được tài khoản cho phép sử dụng; dùng Nghe thử giọng để kiểm tra.'
     :voice?.provider==='voicestudio'
-    ?'Giọng clone VoiceStudio chạy trên máy, không cần API key. Tạo voice có thể mất vài phút; phụ đề dùng mốc từ ước tính. Model hiện tại chỉ dùng phi thương mại.'
+    ?'Giọng clone VoiceStudio chạy trên máy, không cần API key. Tạo voice có thể mất vài phút; tool căn phụ đề theo audio trước khi ghép video. Model hiện tại chỉ dùng phi thương mại.'
     :'Giọng Microsoft Edge cần Internet và gửi lời đọc tới dịch vụ Microsoft Edge.';
   document.querySelectorAll('[data-voice]').forEach(n=>n.classList.toggle('active',n.dataset.voice===S.voiceMode));
   for(const [selector,player] of [['voice-file','uploaded-voice-player'],['music','music-player']]){const path=$(selector).value;$(player).hidden=!path;if(path&&$(player).dataset.path!==path){$(player).src=assetURL(path);$(player).dataset.path=path;}}
@@ -314,7 +314,7 @@ async function boot(){
   $('shutdown-server').title=S.capabilities.includes('shutdown_server')?'Tắt Studio và các tác vụ đang chạy':'Cần khởi động lại server một lần để bật nút Tắt server';
   $('connection-dot').classList.toggle('ready',data.blender_ready);$('connection-label').textContent=data.blender_ready?'Blender sẵn sàng':'Blender chưa sẵn sàng';
   $('health-cards').innerHTML=`<div class="health-card">Blender<small>${data.blender_ready?'Sẵn sàng render':esc(data.blender_error)}</small></div><div class="health-card">Codex CLI<small>${data.codex_available?'Đã tìm thấy CLI trên máy':'Chưa tìm thấy — hãy cài Codex CLI'}</small></div>`;
-  $('voice-id').innerHTML=data.voices.map(v=>`<option value="${esc(v.id)}" ${v.disabled?'disabled':''}>${[v.name,v.disabled?(v.status==='verification'?'Chờ xác minh':'Chưa clone'):v.language,v.gender].filter(Boolean).map(esc).join(' · ')}</option>`).join('');
+  $('voice-id').innerHTML=data.voices.map(v=>`<option value="${esc(v.id)}" ${v.disabled?'disabled':''}>${[v.name,v.provider==='voicestudio'?'VoiceStudio miễn phí':null,v.disabled?(v.status==='verification'?'Chờ xác minh':'Chưa clone'):v.language,v.gender].filter(Boolean).map(esc).join(' · ')}</option>`).join('');
   const pendingVoices=data.voices.filter(v=>v.disabled);
   $('voice-clone-notice').hidden=!pendingVoices.length;
   $('voice-clone-notice').textContent=pendingVoices.map(v=>`${v.name}: ${v.status_message||'Giọng clone chưa sẵn sàng.'}`).join(' ');
