@@ -21,13 +21,17 @@
 <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
 </defs></svg>
 <aside class="sidebar">
+ <div class="sidebar-header">
  <a class="brand" href="/#studio"><span class="brand-icon"><svg><use href="#i-cube"/></svg></span><span>frame<span class="brand-dot">.</span><small>BLENDER VIDEO STUDIO</small></span></a>
  <button class="new-project" id="new-project"><svg><use href="#i-plus"/></svg>Dự án mới</button>
+ </div>
+ <div class="sidebar-scroll">
  <span class="nav-label">WORKSPACE</span>
  <nav id="nav"><button data-page="studio" class="active"><svg><use href="#i-spark"/></svg>Tạo video</button><button data-page="assetgen"><svg><use href="#i-cube"/></svg>Tạo asset từ ảnh</button><button data-page="library"><svg><use href="#i-grid"/></svg>Thư viện assets<span id="asset-count" class="nav-count">0</span></button><button data-page="history"><svg><use href="#i-clock"/></svg>Tiến trình & lịch sử</button><button data-page="settings"><svg><use href="#i-settings"/></svg>Cài đặt</button></nav>
  <div class="project-heading"><span class="nav-label">DỰ ÁN GẦN ĐÂY</span></div><div id="recent-projects" class="recent-projects"></div>
  <button id="shutdown-server" class="button secondary small" disabled title="Đang kiểm tra server">Tắt server</button>
  <div class="sidebar-bottom"><svg><use href="#i-folder"/></svg><div><strong>Thư viện trên máy</strong><small id="sidebar-folder">Đang tải…</small></div><button class="icon-button" data-go="settings" aria-label="Cài đặt thư viện"><svg><use href="#i-settings"/></svg></button></div>
+ </div>
 </aside>
 <div class="app-shell">
  <header class="topbar"><div class="breadcrumbs">Workspace <span>/</span> <strong id="breadcrumb">Video studio</strong></div><div class="connection"><span id="connection-dot" class="dot"></span><span id="connection-label">Đang kết nối Blender</span><span class="local-badge">LOCAL</span></div></header>
