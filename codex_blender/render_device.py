@@ -5,6 +5,35 @@ import os
 BACKENDS = ('OPTIX', 'CUDA', 'HIP', 'ONEAPI', 'METAL')
 
 
+def configure_denoising(scene, preferences=None):
+    """Select a denoiser supported by the enabled devices, including pre-RTX NVIDIA GPUs."""
+    def supported(name):
+        probe = getattr(preferences, name, None)
+        try:
+            return bool(probe and probe())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return False
+
+    gpu = scene.cycles.device == 'GPU'
+    denoiser = 'OPENIMAGEDENOISE'
+    accelerated = gpu and supported('has_oidn_gpu_devices')
+    if gpu and not accelerated and supported('has_optixdenoiser_gpu_devices'):
+        denoiser, accelerated = 'OPTIX', True
+    scene.cycles.denoiser = denoiser
+    if hasattr(scene.cycles, 'denoising_use_gpu'):
+        scene.cycles.denoising_use_gpu = accelerated
+    if hasattr(scene.cycles, 'preview_denoiser'):
+        scene.cycles.preview_denoiser = denoiser
+    if hasattr(scene.cycles, 'preview_denoising_use_gpu'):
+        scene.cycles.preview_denoising_use_gpu = accelerated
+    if hasattr(scene.render, 'compositor_device'):
+        scene.render.compositor_device = 'GPU' if gpu else 'CPU'
+    device = 'GPU' if accelerated else 'CPU'
+    print(f'Cycles denoising device: {device} / {denoiser}' +
+          (' (no compatible GPU denoiser)' if gpu and not accelerated else ''), flush=True)
+    return {'denoiser': denoiser, 'denoising_device': device}
+
+
 def configure_cycles_device(scene):
     """Use a compatible GPU, falling back to CPU without saving user preferences."""
     requested = os.environ.get('CODEX_BLENDER_DEVICE', 'AUTO').strip().upper()
@@ -14,7 +43,8 @@ def configure_cycles_device(scene):
 
     def cpu(reason):
         print(f'Cycles render device: CPU ({reason})', flush=True)
-        return {'device': 'CPU', 'backend': 'NONE', 'devices': [], 'reason': reason}
+        return {'device': 'CPU', 'backend': 'NONE', 'devices': [], 'reason': reason,
+                **configure_denoising(scene)}
 
     if requested == 'CPU':
         return cpu('selected by CODEX_BLENDER_DEVICE')
@@ -47,7 +77,8 @@ def configure_cycles_device(scene):
             scene.cycles.device = 'GPU'
             names = [device.name for device in usable]
             print(f'Cycles render device: GPU / {backend} ({", ".join(names)})', flush=True)
-            return {'device': 'GPU', 'backend': backend, 'devices': names, 'reason': ''}
+            return {'device': 'GPU', 'backend': backend, 'devices': names, 'reason': '',
+                    **configure_denoising(scene, preferences)}
         except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             reasons.append(f'{backend}: {exc}')
     preferences.compute_device_type = 'NONE'
@@ -71,4 +102,5 @@ def render_still(scene):
         for other in bpy.data.scenes:
             if other.render.engine == 'CYCLES':
                 other.cycles.device = 'CPU'
+                configure_denoising(other)
         bpy.ops.render.render(write_still=True)

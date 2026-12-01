@@ -89,6 +89,10 @@ def main():
             local = path / directory
             local.mkdir(parents=True, exist_ok=True)
             env[key] = str(local)
+        if not env.get('OPTIX_CACHE_PATH'):
+            cache = path / 'blender-user/optix-cache'
+            cache.mkdir(parents=True, exist_ok=True)
+            env['OPTIX_CACHE_PATH'] = str(cache)
         render_with_resume(command, path, env, data, update)
         checkpoint(path)
         if not complete_png(path / 'preview.png') or not complete_blend(path / 'scene.blend'):

@@ -635,5 +635,6 @@ def encode_video(path, spec, root):
         write_ass(path/'captions.ass', events, spec['width'], spec['height'], font_family(subtitle_font),font_path=subtitle_font)
         (path/'caption-timing.json').write_text(json.dumps({'estimated': estimated, 'words': events}, ensure_ascii=False), encoding='utf-8')
         cmd += ['-vf', 'ass=filename=captions.ass:fontsdir=caption-fonts']
-    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(duration), str(path / "video.mp4")]
-    subprocess.run(cmd, cwd=path, check=True, timeout=1800)
+    cmd += ["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(duration), str(path / "video.mp4")]
+    from .video_encoding import encode_video_command
+    encode_video_command(cmd, cwd=path)

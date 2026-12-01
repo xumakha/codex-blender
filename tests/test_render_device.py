@@ -15,7 +15,9 @@ def device(backend, name='Test GPU', *, compatible=True):
 
 
 def scene(mode='CPU', engine='CYCLES'):
-    return SimpleNamespace(cycles=SimpleNamespace(device=mode), render=SimpleNamespace(engine=engine))
+    return SimpleNamespace(cycles=SimpleNamespace(device=mode, denoiser='OPENIMAGEDENOISE',
+        use_denoising=True, denoising_use_gpu=False, preview_denoiser='AUTO', preview_denoising_use_gpu=False),
+        render=SimpleNamespace(engine=engine, compositor_device='CPU'))
 
 
 class RenderDeviceTests(unittest.TestCase):
@@ -24,7 +26,9 @@ class RenderDeviceTests(unittest.TestCase):
         self.cpu = device('CPU', 'Test CPU')
         self.preferences = SimpleNamespace(compute_device_type='NONE', devices=[self.cpu],
                                            get_device_types=Mock(return_value=[('CUDA',), ('OPTIX',)]),
-                                           get_devices_for_type=Mock(return_value=[]))
+                                           get_devices_for_type=Mock(return_value=[]),
+                                           has_oidn_gpu_devices=Mock(return_value=False),
+                                           has_optixdenoiser_gpu_devices=Mock(return_value=True))
         self.render = Mock()
         self.bpy = SimpleNamespace(context=SimpleNamespace(preferences=SimpleNamespace(
             addons={'cycles': SimpleNamespace(preferences=self.preferences)})),
@@ -58,6 +62,45 @@ class RenderDeviceTests(unittest.TestCase):
         self.available(device('OPTIX', compatible=False), device('CUDA'))
         self.assertEqual(render_device.configure_cycles_device(self.scene)['backend'], 'CUDA')
         self.assertEqual(self.scene.cycles.device, 'GPU')
+
+    def test_pre_rtx_gpu_uses_optix_denoising_for_new_and_saved_scenes(self):
+        self.available(device('OPTIX'))
+        for saved in (False, True):
+            with self.subTest(saved=saved):
+                self.scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+                self.scene.cycles.denoising_use_gpu = False
+                result = render_device.configure_cycles_device(self.scene)
+                self.assertEqual(result['denoising_device'], 'GPU')
+                self.assertEqual(self.scene.cycles.denoiser, 'OPTIX')
+                self.assertTrue(self.scene.cycles.denoising_use_gpu)
+                self.assertEqual(self.scene.cycles.preview_denoiser, 'OPTIX')
+                self.assertTrue(self.scene.cycles.preview_denoising_use_gpu)
+                self.assertEqual(self.scene.render.compositor_device, 'GPU')
+
+    def test_capable_gpu_preserves_openimagedenoise_quality_with_acceleration(self):
+        self.available(device('OPTIX'))
+        self.preferences.has_oidn_gpu_devices.return_value = True
+        render_device.configure_cycles_device(self.scene)
+        self.assertEqual(self.scene.cycles.denoiser, 'OPENIMAGEDENOISE')
+        self.assertTrue(self.scene.cycles.denoising_use_gpu)
+
+    def test_cpu_override_clears_saved_gpu_denoiser_and_keeps_denoising_disabled(self):
+        os.environ['CODEX_BLENDER_DEVICE'] = 'CPU'
+        self.scene.cycles.denoiser = 'OPTIX'
+        self.scene.cycles.denoising_use_gpu = True
+        self.scene.cycles.use_denoising = False
+        render_device.configure_cycles_device(self.scene)
+        self.assertEqual(self.scene.cycles.denoiser, 'OPENIMAGEDENOISE')
+        self.assertFalse(self.scene.cycles.denoising_use_gpu)
+        self.assertFalse(self.scene.cycles.use_denoising)
+
+    def test_unsupported_gpu_denoiser_is_reported_instead_of_claiming_gpu(self):
+        self.available(device('OPTIX'))
+        self.preferences.has_optixdenoiser_gpu_devices.return_value = False
+        result = render_device.configure_cycles_device(self.scene)
+        self.assertEqual(result['device'], 'GPU')
+        self.assertEqual(result['denoising_device'], 'CPU')
+        self.assertFalse(self.scene.cycles.denoising_use_gpu)
 
     def test_all_incompatible_drivers_report_reason_and_restore_cpu(self):
         self.scene.cycles.device = 'GPU'
@@ -122,6 +165,8 @@ class RenderDeviceTests(unittest.TestCase):
         self.assertEqual(self.render.call_count, 2)
         self.assertEqual((self.scene.cycles.device, other.cycles.device, eevee.cycles.device),
                          ('CPU', 'CPU', 'GPU'))
+        self.assertEqual(self.scene.cycles.denoiser, 'OPENIMAGEDENOISE')
+        self.assertFalse(self.scene.cycles.denoising_use_gpu)
 
     def test_cpu_failure_or_scene_error_is_not_retried(self):
         for mode, message in [('CPU', 'Out of memory'), ('GPU', 'Camera not found in scene')]:

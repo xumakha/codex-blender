@@ -47,7 +47,9 @@ class MusicOnlyTests(unittest.TestCase):
             spec=self.scene().model_dump(mode='json')
             spec.update(audio_mode='music_only',music='music.wav',captions=False)
             # Even stale JSON with extra audio cannot leak it into the final mix.
-            with patch.object(audio.subprocess,'run') as run:
+            with patch.object(audio.imageio_ffmpeg,'get_ffmpeg_exe',return_value='ffmpeg'), \
+                 patch('codex_blender.video_encoding.nvenc_support',return_value=(True,'')), \
+                 patch.object(audio.subprocess,'run') as run:
                 audio.encode_video(root,spec,root)
             cmd=run.call_args.args[0]
             self.assertEqual(cmd.count('-i'),2)

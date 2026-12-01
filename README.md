@@ -4,6 +4,8 @@ Công cụ MCP chạy trên máy để Codex biến prompt và nội dung bạn 
 
 Luồng hoạt động: **prompt/nội dung trong Codex → mô tả cảnh JSON → Blender → PNG + .blend + MP4**.
 
+Render ưu tiên GPU cho cả Cycles và khử nhiễu. Khi GPU hỗ trợ, dùng OpenImageDenoise trên GPU; các GPU NVIDIA cũ như GTX 1050 Ti dùng khử nhiễu OptiX. Thiết lập được áp dụng lại khi mở job đã lưu để tiếp tục render, giữ nguyên các khung hình hoàn chỉnh. MP4 ưu tiên H.264 NVENC sau khi FFmpeg thử mã hóa thành công trên phần cứng thật; nếu không có NVENC thì dùng libx264 và ghi rõ trong log. Có thể chọn `CODEX_BLENDER_DEVICE=CPU` hoặc `CODEX_BLENDER_VIDEO_ENCODER=CPU` để ép chạy CPU, hoặc `CODEX_BLENDER_VIDEO_ENCODER=NVENC` để bắt buộc NVENC. Animation, đọc/ghi ảnh, âm thanh và bộ lọc phụ đề vẫn cần CPU. Kiểm tra thực tế bằng `.\.venv\Scripts\python.exe scripts/qa_gpu_pipeline.py --job JOB_ID` (xuất mẫu riêng, không đổi job).
+
 ## Giao diện tạo video — Frame Studio
 
 Nhạc/âm lượng, lựa chọn voice, tỷ lệ khung hình, độ phân giải, FPS, samples và các lựa chọn tạo asset được tự lưu khi người dùng thay đổi. Mặc định video nằm trong `studio-data/preferences.json`, độc lập với từng dự án; kết quả AI và việc mở dự án cũ không ghi đè mặc định này. Trình duyệt giữ các thay đổi chưa đồng bộ để khôi phục nếu đóng trang ngay hoặc máy chủ cũ đang bận; lần kết nối máy chủ mới tiếp theo sẽ đồng bộ. Dự án mới dùng các lựa chọn đã lưu.
