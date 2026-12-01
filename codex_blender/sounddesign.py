@@ -1,6 +1,5 @@
-"""Small locally synthesized music beds and animation sound effects."""
+"""Prepare one background music bed, preserving the selected narration."""
 from array import array
-import hashlib
 import math
 import random
 import uuid
@@ -81,8 +80,24 @@ def background_only(scene, music=None, volume=None):
     return scene
 
 
+def voice_and_music(scene, music=None, volume=None):
+    """Discard incidental effects and segmented beds without touching speech or geometry."""
+    first = scene.music_cues[0] if scene.music_cues else None
+    scene.music = music or scene.music or (first.audio if first else None) or getattr(scene, 'audio', None)
+    if not scene.music and first:
+        scene.music_style = first.style
+    scene.music_cues = []
+    scene.effects = []
+    if hasattr(scene, 'audio'):
+        scene.audio = None
+    if volume is not None:
+        scene.music_volume = volume
+    return scene
+
+
 def prepare_sound(scene, root):
     if scene.audio_mode == 'music_only':background_only(scene)
+    else:voice_and_music(scene)
     folder = root/'audio-generated'
     folder.mkdir(exist_ok=True)
     if not scene.music_cues and not scene.music and scene.music_style!='none':
@@ -90,17 +105,3 @@ def prepare_sound(scene, root):
         if not path.exists():
             write_sound(path,scene.music_style,8,music=True)
         scene.music = path.relative_to(root).as_posix()
-    for cue in scene.music_cues:
-        if not cue.audio:
-            path = folder/f'bed-v1-{cue.style}.wav'
-            if not path.exists():
-                write_sound(path, cue.style, 8, music=True)
-            cue.audio = path.relative_to(root).as_posix()
-    for cue in scene.effects:
-        if cue.audio:
-            continue
-        digest = hashlib.sha256(f'{cue.kind}|{cue.end-cue.start:.6f}'.encode()).hexdigest()[:20]
-        path = folder/f'effect-v1-{digest}.wav'
-        if not path.exists():
-            write_sound(path,cue.kind,cue.end-cue.start)
-        cue.audio = path.relative_to(root).as_posix()

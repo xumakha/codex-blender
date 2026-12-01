@@ -147,16 +147,22 @@ class ScreenplayCapabilitiesTests(unittest.TestCase):
                     values.append(pcm)
             self.assertEqual(len(set(values)),3)
 
-    def test_music_changes_prepare_separate_reusable_tracks(self):
+    def test_legacy_music_segments_prepare_one_reusable_background_bed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             scene=SceneSpec(duration=3,objects=geometry(),music_style='ambient',music_cues=[
                 {'start':0,'end':2,'style':'playful'}, {'start':2,'end':3,'style':'triumphant'}])
             prepare_sound(scene,root)
-            self.assertIsNone(scene.music)
-            self.assertEqual([Path(cue.audio).name for cue in scene.music_cues],
-                             ['bed-v1-playful.wav','bed-v1-triumphant.wav'])
-            self.assertTrue(all((root/cue.audio).is_file() for cue in scene.music_cues))
+            self.assertEqual(scene.music,'audio-generated/bed-v1-playful.wav')
+            self.assertEqual(scene.music_cues,[])
+            path=root/scene.music
+            self.assertTrue(path.is_file())
+            before=path.read_bytes()
+            with patch('codex_blender.sounddesign.write_sound') as create:
+                prepare_sound(scene,root)
+            create.assert_not_called()
+            self.assertEqual(path.read_bytes(),before)
+            self.assertEqual([p.name for p in path.parent.iterdir()],['bed-v1-playful.wav'])
 
     def test_bad_font_is_not_claimed_to_support_vietnamese(self):
         with tempfile.TemporaryDirectory() as tmp:

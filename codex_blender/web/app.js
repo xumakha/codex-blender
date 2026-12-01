@@ -4,6 +4,7 @@ import {renderETA} from './render-eta.js';
 import {pipelineProgress,renderPipeline} from './pipeline-progress.js';
 import {createPreferences} from './preferences.js';
 import {initAssetTransfer} from './asset-transfer.js';
+import {createAudioPreview} from './audio-preview.js';
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -12,6 +13,7 @@ const jobURL = (id, name) => `/api/jobs/${id}/${name}`;
 const S = {project:null, assets:[], projects:[], voices:[], page:'studio', tab:'script', kind:'all', voiceMode:'none', poll:null, dirty:false, fileCategory:'images', fileHandler:null};
 let toastTimer;
 const preferences=createPreferences({$,api,toast,dimensions,getVoiceMode:()=>S.voiceMode});
+const audioPreview=createAudioPreview({$,onError:message=>toast(message,true)});
 function toast(message, error=false) { $('toast').textContent=message; $('toast').classList.toggle('error',error); $('toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').hidden=true,error?7000:3500); }
 const safe = fn => async (...args) => { try {await fn(...args);} catch(error) {toast(error.message,true);} };
 const numeric=['max-repair-attempts','fps','samples','rate','voice-volume','music-volume'];
@@ -143,6 +145,10 @@ function updateAudio(){
     :'Giọng Microsoft Edge cần Internet và gửi lời đọc tới dịch vụ Microsoft Edge.';
   document.querySelectorAll('[data-voice]').forEach(n=>n.classList.toggle('active',n.dataset.voice===S.voiceMode));
   for(const [selector,player] of [['voice-file','uploaded-voice-player'],['music','music-player']]){const path=$(selector).value;$(player).hidden=!path;if(path&&$(player).dataset.path!==path){$(player).src=assetURL(path);$(player).dataset.path=path;}}
+  if($('voice-upload').hidden||$('uploaded-voice-player').hidden)$('uploaded-voice-player').pause();
+  if($('voice-options').hidden)$('tts-player').pause();
+  if($('music-player').hidden)$('music-player').pause();
+  audioPreview.update();
 }
 function renderReferences(){
   $('reference-grid').innerHTML=(S.project?.draft.references||[]).map((path,i)=>`<div class="reference"><img src="${assetURL(path)}" alt="Ảnh phong cách ${i+1}"><button class="icon-button" data-remove-ref="${i}" aria-label="Bỏ ảnh tham khảo ${i+1}">${icon('close')}</button></div>`).join('');
@@ -415,7 +421,8 @@ $('import-script').onclick=()=>$('script-file-input').click();
 $('script-file-input').onchange=safe(async()=>{const file=$('script-file-input').files[0];if(!file)return;if(file.size>1000000)throw new Error('Kịch bản tối đa 1 MB');$('prompt').value=await file.text();if(file.name.toLowerCase().endsWith('.json'))$('generation-workflow').value='local';markDirty();updateGenerationSettings();updateMetrics();$('script-file-input').value='';});
 $('preview-voice').onclick=safe(async()=>{
   const button=$('preview-voice');button.disabled=true;
-  try{toast('Đang tạo đoạn nghe thử…');const result=await api('/api/voice-preview',{method:'POST',body:{voice:$('voice-id').value,rate:Number($('rate').value),text:$('narration').value||'Xin chào! Đây là giọng đọc cho video của bạn.'}});$('tts-player').src=assetURL(result.path);$('tts-player').hidden=false;await $('tts-player').play();}finally{button.disabled=false;}
+  audioPreview.resume();
+  try{toast('Đang tạo đoạn nghe thử…');const result=await api('/api/voice-preview',{method:'POST',body:{voice:$('voice-id').value,rate:Number($('rate').value),text:$('narration').value||'Xin chào! Đây là giọng đọc cho video của bạn.'}});$('tts-player').src=assetURL(result.path);$('tts-player').hidden=false;audioPreview.resume();await $('tts-player').play();}finally{button.disabled=false;}
 });
 $('library-upload').onclick=()=>$('upload-dialog').showModal();
 initAssetTransfer({$,api,safe,loadLibrary});

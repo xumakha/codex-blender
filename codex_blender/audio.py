@@ -13,6 +13,7 @@ import uuid
 import imageio_ffmpeg
 
 from .config import asset_path, elevenlabs_command, ROOT
+from .models import DEFAULT_VOICE_VOLUME, DEFAULT_MUSIC_VOLUME
 
 ELEVENLABS_VOICE_ID = "gb30mYs9RQJGV3jqCOM2"
 ELEVENLABS_MODEL = "eleven_flash_v2_5"
@@ -521,22 +522,28 @@ def extend_scene_to_audio(scene, audio_seconds):
     return type(scene).model_validate(scene.model_dump())
 
 
-def encode_video(path, spec, root):
+def encode_video(path, spec, root, *, source_video=None, output=None):
+    """Mix selected speech and music; reuse an encoded picture for audio revisions."""
+    output = Path(output) if output is not None else path / 'video.mp4'
+    if source_video is not None and Path(source_video).resolve() == output.resolve():
+        raise ValueError('Xuất âm thanh vào file mới trước khi thay thế video gốc')
     duration = max(1, round(spec["duration"] * spec["fps"])) / spec["fps"]
-    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-framerate", str(spec["fps"]), "-start_number", "1", "-i", str(path / "frames" / "frame_%04d.png")]
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), '-y']
+    if source_video is not None:
+        cmd += ['-i', str(source_video)]
+    else:
+        cmd += ['-framerate', str(spec['fps']), '-start_number', '1', '-i', str(path / 'frames' / 'frame_%04d.png')]
     cues = [cue for shot in spec.get('shots', []) for cue in shot.get('narration', [])] if spec.get('speech_enabled',True) else []
     music_only = spec.get('audio_mode') == 'music_only'
     timed_voice = not music_only and spec.get('use_timed_voice', True)
     if timed_voice and any(not cue.get('audio') for cue in cues):
         raise ValueError("Lời thoại trong timeline chưa được tạo thành âm thanh")
     voice = not music_only and bool(spec.get("voice_audio") or (timed_voice and cues))
-    music = spec.get("music") or spec.get("audio")
-    music_cues = [] if music_only else spec.get('music_cues', [])
-    if any(not cue.get('audio') for cue in music_cues):
-        raise ValueError('Nhạc từng đoạn chưa được tạo theo timeline')
-    tracks = [(cue['audio'], cue['start'], cue['end'], cue['volume']) for cue in music_cues]
-    if not tracks and music:
-        tracks = [(music, 0, duration, 1)]
+    first_music = next(iter(spec.get('music_cues', [])), {})
+    music = spec.get("music") or spec.get("audio") or first_music.get('audio')
+    if not music and first_music:
+        raise ValueError('Nhạc nền chưa được tạo trước khi xuất video')
+    tracks = [(music, 0, duration, 1)] if music else []
     music = bool(tracks)
     voices = []
     if not music_only and spec.get('voice_audio'):
@@ -545,16 +552,11 @@ def encode_video(path, spec, root):
         voices += [(cue['audio'], cue['start'], cue['end']-cue['start']) for cue in cues]
     for path_name, _, _ in voices:
         cmd += ['-i', str(asset_path(path_name, root))]
-    effects = [] if music_only else spec.get('effects', [])
-    if any(not effect.get('audio') for effect in effects):
-        raise ValueError("Hiệu ứng âm thanh chưa được tạo theo timeline")
-    for effect in effects:
-        cmd += ['-i',str(asset_path(effect['audio'],root))]
     for track, _, _, _ in tracks:
         cmd += ["-stream_loop", "-1", "-i", str(asset_path(track, root))]
     graph = []
-    voice_gain = spec.get("voice_volume", 1)
-    music_gain = spec.get("music_volume", .2) if spec.get("music") or music_cues else (spec.get("music_volume", .2) if voice else 1)
+    voice_gain = spec.get("voice_volume", DEFAULT_VOICE_VOLUME)
+    music_gain = spec.get("music_volume", DEFAULT_MUSIC_VOLUME)
     if voice:
         for index, (_, start, window) in enumerate(voices, 1):
             graph += [f"[{index}:a]aresample=48000,apad,atrim=duration={window},asetpts=PTS-STARTPTS,volume={voice_gain},adelay={round(start*1000)}:all=1[v{index}]"]
@@ -564,12 +566,12 @@ def encode_video(path, spec, root):
             graph += [''.join(f'[v{i}]' for i in range(1,len(voices)+1))+f'amix=inputs={len(voices)}:duration=longest:normalize=0[v]']
     if music:
         for offset, (_, start, end, volume) in enumerate(tracks):
-            index = len(voices)+len(effects)+1+offset
+            index = len(voices)+1+offset
             window = end-start
             graph += [f"[{index}:a]aresample=48000,atrim=duration={window},asetpts=PTS-STARTPTS,volume={music_gain*volume},afade=t=in:d={min(.02,window/2)},afade=t=out:st={max(0,window-.1)}:d={min(.1,window/2)},adelay={round(start*1000)}:all=1[m{offset}]"]
         graph += [''.join(f'[m{i}]' for i in range(len(tracks)))+f'amix=inputs={len(tracks)}:duration=longest:normalize=0[m]']
     if voice and music:
-        if spec.get("duck_music", True):
+        if spec.get("duck_music", False):
             graph += ["[v]asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=300[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]"]
         else:
             graph += ["[v][m]amix=inputs=2:normalize=0,alimiter=limit=0.95:latency=1[a]"]
@@ -577,17 +579,12 @@ def encode_video(path, spec, root):
         graph += ["[v]alimiter=limit=0.95:latency=1[a]"]
     elif music:
         graph += ["[m]alimiter=limit=0.95:latency=1[a]"]
-    if effects:
-        has_mix = bool(voice or music)
-        if has_mix:
-            graph[-1] = graph[-1].replace('[a]', '[base]')
-        for index, effect in enumerate(effects):
-            graph += [f"[{len(voices)+index+1}:a]aresample=48000,atrim=duration={effect['end']-effect['start']},asetpts=PTS-STARTPTS,volume={effect['volume']},adelay={round(effect['start']*1000)}:all=1[e{index}]"]
-        inputs = ('[base]' if has_mix else '')+''.join(f'[e{i}]' for i in range(len(effects)))
-        graph += [inputs+f'amix=inputs={len(effects)+int(has_mix)}:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]']
     if graph:
         cmd += ["-filter_complex", ";".join(graph), "-map", "0:v:0", "-map", "[a]", "-c:a", "aac"]
-    if spec.get("subtitles") or (spec.get('captions') and cues):
+    else:
+        # A source video's previous mixed audio must never survive a muted export.
+        cmd += ['-map', '0:v:0', '-an']
+    if source_video is None and (spec.get("subtitles") or (spec.get('captions') and cues)):
         import shutil
         from .fonts import caption_font
         font_dir = path / 'caption-fonts'
@@ -635,6 +632,10 @@ def encode_video(path, spec, root):
         write_ass(path/'captions.ass', events, spec['width'], spec['height'], font_family(subtitle_font),font_path=subtitle_font)
         (path/'caption-timing.json').write_text(json.dumps({'estimated': estimated, 'words': events}, ensure_ascii=False), encoding='utf-8')
         cmd += ['-vf', 'ass=filename=captions.ass:fontsdir=caption-fonts']
-    cmd += ["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(duration), str(path / "video.mp4")]
-    from .video_encoding import encode_video_command
-    encode_video_command(cmd, cwd=path)
+    cmd += ['-movflags', '+faststart', '-t', str(duration)]
+    if source_video is not None:
+        # Captions are already burned into these frames. Copy every video packet.
+        subprocess.run(cmd + ['-c:v', 'copy', str(output)], cwd=path, check=True, timeout=1800)
+    else:
+        from .video_encoding import encode_video_command
+        encode_video_command(cmd + ['-pix_fmt', 'yuv420p', str(output)], cwd=path)

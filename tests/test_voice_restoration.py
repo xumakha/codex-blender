@@ -12,11 +12,14 @@ class VoiceRestorationTests(unittest.TestCase):
             'narration':[{'start':0,'end':2,'text':'Xin chào'}],'objects':[{'name':'Box','kind':'cube'}]}],
             effects=[{'start':0,'end':1,'kind':'chime'}])
 
-    def test_prompt_voice_and_effects_are_preserved(self):
-        scene=studio.scene_for_render(studio.Draft(scene=self.scene(),voice_mode='auto'))
+    def test_prompt_voice_is_preserved_while_incidental_effects_are_removed(self):
+        original=self.scene()
+        before=original.model_dump(mode='json')
+        scene=studio.scene_for_render(studio.Draft(scene=original,voice_mode='auto'))
         self.assertEqual(scene.audio_mode,'full');self.assertTrue(scene.speech_enabled)
         self.assertEqual(scene.shots[0].narration[0].text,'Xin chào')
-        self.assertEqual(len(scene.effects),1)
+        self.assertEqual(scene.effects,[])
+        self.assertEqual(original.model_dump(mode='json'),before)
 
     def test_none_and_upload_do_not_synthesize_timeline_voice(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -27,7 +30,7 @@ class VoiceRestorationTests(unittest.TestCase):
                     scene=studio.scene_for_render(studio.Draft(scene=self.scene(),voice_mode=mode,voice_file='voice.wav'))
                 self.assertFalse(scene.speech_enabled)
                 self.assertEqual(scene.voice_audio,'voice.wav' if mode=='upload' else None)
-                self.assertEqual(len(scene.effects),1)
+                self.assertEqual(scene.effects,[])
 
     def test_tts_with_shots_uses_selected_global_narration(self):
         with tempfile.TemporaryDirectory() as tmp:

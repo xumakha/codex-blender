@@ -14,6 +14,8 @@ Number = Annotated[float, AfterValidator(finite)]
 Vec3 = tuple[Number, Number, Number]
 Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
 MAX_DURATION = 3600
+DEFAULT_VOICE_VOLUME = 1.25
+DEFAULT_MUSIC_VOLUME = .03
 
 
 class Model(BaseModel):
@@ -281,9 +283,9 @@ class VideoPlan(Model):
     effects: list[SoundCue] = Field(default_factory=list, max_length=200)
     font: str | None = None
     captions: bool = False
-    voice_volume: float = Field(default=1, ge=0, le=2)
-    music_volume: float = Field(default=.2, ge=0, le=1)
-    duck_music: bool = True
+    voice_volume: float = Field(default=DEFAULT_VOICE_VOLUME, ge=0, le=2)
+    music_volume: float = Field(default=DEFAULT_MUSIC_VOLUME, ge=0, le=1)
+    duck_music: bool = False
     unsupported: list[str] = Field(default_factory=list, max_length=30)
     warnings: list[str] = Field(default_factory=list, max_length=30)
     natural_timing_applied: bool = False
@@ -427,9 +429,9 @@ class SceneSpec(Model):
     cache_reusable_assets: bool = False
     warnings: list[str] = Field(default_factory=list, max_length=30)
     effects: list[SoundCue] = Field(default_factory=list, max_length=200)
-    voice_volume: float = Field(default=1, ge=0, le=2)
-    music_volume: float = Field(default=0.2, ge=0, le=1)
-    duck_music: bool = True
+    voice_volume: float = Field(default=DEFAULT_VOICE_VOLUME, ge=0, le=2)
+    music_volume: float = Field(default=DEFAULT_MUSIC_VOLUME, ge=0, le=1)
+    duck_music: bool = False
     samples: int = Field(default=16, ge=1, le=256)
     subtitles: str = Field(default="", max_length=10000)
 

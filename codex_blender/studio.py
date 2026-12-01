@@ -13,7 +13,7 @@ from typing import Literal
 
 import psutil
 from pydantic import Field, model_validator
-from .models import Model, SceneSpec, MAX_DURATION
+from .models import Model, SceneSpec, MAX_DURATION, DEFAULT_VOICE_VOLUME, DEFAULT_MUSIC_VOLUME
 from .planning import signature, object_names, prompt_contract
 from .config import ROOT, DATA, OUTPUTS, assets_dir, asset_path, validate_assets, blender_command, ModelAssetError
 from .jobs import write_json, submit, status, job_path, retry, control
@@ -50,10 +50,10 @@ class Draft(Model):
     voice_file: str | None = None
     narration: str = Field(default="", max_length=100000)
     rate: int = Field(default=0, ge=-50, le=100)
-    voice_volume: float = Field(default=1, ge=0, le=2)
+    voice_volume: float = Field(default=DEFAULT_VOICE_VOLUME, ge=0, le=2)
     music: str | None = None
-    music_volume: float = Field(default=.2, ge=0, le=1)
-    duck_music: bool = True
+    music_volume: float = Field(default=DEFAULT_MUSIC_VOLUME, ge=0, le=1)
+    duck_music: bool = False
     subtitles: str = Field(default="", max_length=10000)
     font: str | None = None
     scene: SceneSpec | None = None
@@ -318,7 +318,8 @@ def _extend_for_uploaded_voice(scene, draft):
 def scene_for_render(draft):
     if not draft.scene:
         raise ValueError("Hãy tạo cảnh bằng AI hoặc nạp cảnh mẫu trước")
-    scene = draft.scene.model_copy(deep=True)
+    from .sounddesign import voice_and_music
+    scene = voice_and_music(draft.scene.model_copy(deep=True), draft.music, draft.music_volume)
     scene.cache_reusable_assets = draft.cache_reusable_assets and bool(draft.prompt.strip())
     scene.use_timed_voice = draft.voice_mode == 'auto'
     scene.audio_mode='full'
@@ -352,7 +353,7 @@ def scene_for_render(draft):
     scene.title, scene.duration, scene.fps = draft.title, target_duration, draft.fps
     scene.width, scene.height, scene.samples = draft.width, draft.height, draft.samples
     scene.voice_audio = draft.voice_file if draft.voice_mode == "upload" else None
-    scene.audio, scene.music, scene.music_volume = None, draft.music, draft.music_volume
+    scene.audio, scene.music, scene.music_volume = None, draft.music or scene.music, draft.music_volume
     scene.voice_volume, scene.duck_music = draft.voice_volume, draft.duck_music
     scene.subtitles, scene.font = draft.subtitles, draft.font or scene.font
     return _extend_for_uploaded_voice(SceneSpec.model_validate(scene.model_dump()), draft)

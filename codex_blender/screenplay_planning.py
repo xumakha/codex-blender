@@ -127,7 +127,8 @@ When speech_ids are assigned, narration=[]: the app copies the exact provided wo
 Only list those exact same lines if an explicitly requested different speaker needs a voice override.
 Otherwise write requested narration in complete natural sentences, not rushed or paraphrased quotes.
 voice_id/rate=null uses the selected voice/rate. Never speed up speech to meet estimated timing.
-Effects/music use fractions of this scene, with end_fraction>start_fraction; avoid overlapping music.
+Return effects=[] and music_cues=[]; Studio uses one background bed with the selected narration.
+Do not add decorative VFX; preserve requested physical animation and explanatory graphics.
 Respect global constraints, shared character design, references and voice mode. No decorative extras.
 '''
 

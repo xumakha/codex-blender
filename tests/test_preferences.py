@@ -48,4 +48,22 @@ class PreferenceTests(unittest.TestCase):
         library.set_directory(str(folder))
         self.assertEqual(preferences.read()['video']['fps'],30)
 
+    def test_balanced_audio_defaults_persist_without_replacing_selected_voice(self):
+        preferences.save({'video':{'voice_mode':'upload','voice_file':'voices/saved.wav',
+                                  'voice_id':'vi-VN-HoaiMyNeural','fps':30}})
+        preferences.save({'video':{'voice_volume':1.25,'music_volume':.03,'duck_music':False}})
+        reopened=TestClient(app,headers={'X-Studio-Request':'1'})
+        draft=reopened.post('/api/projects',json={}).json()['draft']
+        self.assertEqual(draft['voice_volume'],1.25)
+        self.assertEqual(draft['music_volume'],.03)
+        self.assertFalse(draft['duck_music'])
+        self.assertEqual(draft['voice_mode'],'upload')
+        self.assertEqual(draft['voice_file'],'voices/saved.wav')
+        self.assertEqual(draft['voice_id'],'vi-VN-HoaiMyNeural')
+        self.assertEqual(draft['fps'],30)
+        explicit=preferences.new_draft({'voice_volume':.8,'music_volume':0,'duck_music':True})
+        self.assertEqual(explicit.voice_volume,.8)
+        self.assertEqual(explicit.music_volume,0)
+        self.assertTrue(explicit.duck_music)
+
 if __name__=='__main__':unittest.main()

@@ -15,6 +15,7 @@ from pydantic import Field, create_model
 from .config import ROOT, asset_path, validate_assets, codex_command, codex_environment, blender_command
 from .library import catalog
 from .asset_context import select_models, compact_model
+from .sounddesign import voice_and_music
 from .process_control import checkpoint, ProcessPaused
 from .progress import update as progress
 from .models import Model, GeometryElement, ShotBrief, SceneSpec, VideoPlan, ShotDesign, Shot, validate_objects, validate_rigs
@@ -60,6 +61,9 @@ age or expressiveness is a warning, not an unsupported operation.
 The audio stage generates speech at its selected rate, measures the real clips, adds short punctuation pauses,
 and extends the timeline and later shots as needed. Never speed up or cut speech to fit estimated timings.
 Narration may be generated and measured during planning; never claim that the final video has already rendered.
+Studio output uses the selected speech mode plus ONE continuous background music bed: effects=[], music_cues=[].
+Do not add SFX, ambience, footsteps, wind/fire sounds or decorative VFX, including when an older source prompt
+requests them. Keep the requested narration, captions, 3D scene actions and graphics needed to explain the content.
 Keep warnings concise, actionable, and in the user's language. Do not list implementation details or repeat
 the entire pipeline status. Mention missing attached art references if the prompt relies on them.
 """
@@ -126,13 +130,8 @@ captions=true if timed subtitles requested. Choose a supplied compatible font fo
 Use default_font when supplied. If unavailable, return font=null; the app provisions fonts when needed.
 Use actual supplied music paths when a specific uploaded track is requested. Otherwise music_style can be
 none, playful, ambient or triumphant: the app synthesizes a simple instrumental bed locally.
-For changes of music across the story, use music_cues with GLOBAL start/end, style and volume (0..1,
-relative to music_volume), audio=null. They replace the single background bed; do not overlap them.
-For example use playful until the final shot, then triumphant for a requested victory ending.
-For sound effects, use global timed effects with kind chime, footstep, click, mechanical, whoosh, success,
-breath, pop, scan, bird, fly or water_drop, volume 0..1, audio=null. bird is birdsong, fly is fly buzzing,
-water_drop is dripping water. These are stylized synthesized effects, not recorded real sounds.
-Only report unsupported when the requested sound cannot be represented by these options or supplied files.
+Use ONE continuous background bed at the selected music_volume; music_cues=[] and effects=[].
+Incidental sound effects and decorative VFX are disabled by Studio; do not list them as unsupported.
 This workflow supports independent shots, native geometry, curated models, skeletal rigs and animated cameras.
 Set export_assets=false; Studio handles the optional asset cache.
 """
@@ -620,6 +619,7 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
     progress(pid,'screenplay',0,1,'Đang tạo kịch bản phân cảnh')
     save_project(pid, planning_detail="Đang đọc toàn bộ prompt, tách phân cảnh và lời thoại")
     def validate_plan(value):
+        voice_and_music(value, draft.music, draft.music_volume)
         if draft.font or not value.font:
             value.font = default_font
         if value.font and not supports_vietnamese(asset_path(value.font, root)):
@@ -766,13 +766,8 @@ captions=true if timed subtitles requested. Choose a supplied compatible font fo
 Use default_font when supplied. If unavailable, return font=null; the app provisions fonts when needed.
 Use actual supplied music paths when a specific uploaded track is requested. Otherwise music_style can be
 none, playful, ambient or triumphant: the app synthesizes a simple instrumental bed locally.
-For changes of music across the story, use music_cues with GLOBAL start/end, style and volume (0..1,
-relative to music_volume), audio=null. They replace the single background bed; do not overlap them.
-For example use playful until the final shot, then triumphant for a requested victory ending.
-For sound effects, use global timed effects with kind chime, footstep, click, mechanical, whoosh, success,
-breath, pop, scan, bird, fly or water_drop, volume 0..1, audio=null. bird is birdsong, fly is fly buzzing,
-water_drop is dripping water. These are stylized synthesized effects, not recorded real sounds.
-Only report unsupported when the requested sound cannot be represented by these options or supplied files.
+Use ONE continuous background bed at the selected music_volume; music_cues=[] and effects=[].
+Incidental sound effects and decorative VFX are disabled by Studio; do not list them as unsupported.
 This workflow supports independent shots, native geometry, curated models, skeletal rigs and animated cameras.
 Set export_assets=false; Studio handles the optional asset cache.
 """
@@ -906,6 +901,7 @@ def plan_direct_project(pid, draft, root, auto_render=False, render_mode="video"
     contract = prompt_contract(draft.prompt)
 
     def validate_plan(value):
+        voice_and_music(value, draft.music, draft.music_volume)
         if draft.font or not value.font:
             value.font = default_font
         if value.font and not supports_vietnamese(asset_path(value.font, root)):
