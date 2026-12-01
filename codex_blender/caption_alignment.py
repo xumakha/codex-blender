@@ -1,6 +1,8 @@
 """Offline forced alignment for speech without complete provider word boundaries."""
 import hashlib
 import json
+import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -17,6 +19,18 @@ LOCK = threading.Lock()
 MODEL_NAME = 'base'
 ALIGNMENT_VERSION = 4
 _model = None
+
+
+class ModelLoadError(RuntimeError):
+    """Keep model availability failures separate from acoustic timing failures."""
+
+
+class CaptionTimingError(RuntimeError):
+    """Recognition did not provide trustworthy timings for the requested words."""
+
+
+def normalized_word(value):
+    return re.sub(r'\W', '', unicodedata.normalize('NFC', value)).casefold()
 
 
 def speech_onset(samples, end, sample_rate=16000):
@@ -38,7 +52,10 @@ def speech_onset(samples, end, sample_rate=16000):
 
 
 def complete_timings(text, words):
-    if not words:
+    if not words or any(not math.isfinite(word['start']) or not math.isfinite(word['end'])
+                        or not 0 <= word['start'] < word['end'] for word in words):
+        return False
+    if any(b['start'] < a['start'] for a, b in zip(words, words[1:])):
         return False
     events = word_events(text, 0, max(word['end'] for word in words) + 1, words)
     return len(events) == len(text.split()) and all(event['timing'] != 'estimated' for event in events)
@@ -50,9 +67,12 @@ def get_model():
         folder = config.DATA / 'models' / 'caption-alignment'
         folder.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault('HF_XET_CACHE', str(folder / 'xet'))
-        import stable_whisper
-        _model = stable_whisper.load_faster_whisper(MODEL_NAME, device='cpu', compute_type='int8',
-            cpu_threads=min(4, os.cpu_count() or 1), download_root=str(folder))
+        try:
+            import stable_whisper
+            _model = stable_whisper.load_faster_whisper(MODEL_NAME, device='cpu', compute_type='int8',
+                cpu_threads=min(4, os.cpu_count() or 1), download_root=str(folder))
+        except Exception as exc:
+            raise ModelLoadError('Không nạp được model căn từ') from exc
     return _model
 
 
@@ -60,15 +80,63 @@ def transcribed_words(result, text):
     """Accept acoustic recognition only when every spoken token matches the script."""
     tokens = text.split()
     words = result.all_words() if result is not None else []
-    normalize = lambda value: re.sub(r'\W', '', unicodedata.normalize('NFC', value)).casefold()
-    if len(words) != len(tokens) or any(normalize(word.word) != normalize(token)
+    if len(words) != len(tokens) or any(normalized_word(word.word) != normalized_word(token)
                                          for word, token in zip(words, tokens)):
-        raise RuntimeError('Lời nhận dạng chưa khớp đầy đủ với lời đọc')
+        raise CaptionTimingError('Lời nhận dạng chưa khớp đầy đủ với lời đọc')
     measured = [{'text': token, 'start': float(word.start), 'end': float(word.end),
                  'timing': 'transcribed'} for token, word in zip(tokens, words)]
     if not complete_timings(text, measured):
-        raise RuntimeError('Mốc nhận dạng chưa đủ cho từng từ')
+        raise CaptionTimingError('Mốc nhận dạng chưa đủ cho từng từ')
     return measured
+
+
+def recover_collapsed_words(aligned, result, text):
+    """Repair only collapsed DTW words using matching, bounded acoustic ASR spans."""
+    tokens = text.split()
+    recognized = result.all_words() if result is not None else []
+    if (len(aligned) == len(recognized) == len(tokens)
+            and all(normalized_word(word['text']) == normalized_word(token)
+                    for word, token in zip(aligned, tokens))):
+        repaired = [dict(word) for word in aligned]
+        for index, word in enumerate(aligned):
+            if word['end'] > word['start']:
+                continue
+            # A word in the middle must match its two lexical neighbors as well.
+            # Their valid alignment spans bound the recovered acoustic interval.
+            if index == 0 or index == len(tokens) - 1:
+                continue
+            previous, following = aligned[index - 1], aligned[index + 1]
+            if previous['end'] <= previous['start'] or following['end'] <= following['start']:
+                continue
+            if any(normalized_word(recognized[i].word) != normalized_word(tokens[i])
+                   for i in (index - 1, index, index + 1)):
+                continue
+            candidate = recognized[index]
+            start, end = float(candidate.start), float(candidate.end)
+            if (math.isfinite(start) and math.isfinite(end)
+                    and previous['end'] <= start < end <= following['start']):
+                repaired[index] = {'text': tokens[index], 'start': start, 'end': end,
+                                   'timing': 'transcribed'}
+        if complete_timings(text, repaired):
+            return repaired
+    # An entirely matching transcript remains an independent acoustic fallback.
+    return transcribed_words(result, text)
+
+
+def align_with_padding(model, samples, text, language):
+    """Retry short-clip boundary failures, then undo the known silence offset."""
+    import numpy as np
+    sample_rate, padding = 16000, .25
+    padded = np.pad(samples, (round(padding * sample_rate), sample_rate))
+    result = model.align(padded, text, language=language, verbose=None, regroup=False,
+                         suppress_silence=True, vad=False, failure_threshold=.2)
+    words = [{'text': word.word.strip(), 'start': round(float(word.start) - padding, 8),
+              'end': round(float(word.end) - padding, 8), 'timing': 'aligned'}
+             for word in result.all_words()] if result is not None else []
+    duration = len(samples) / sample_rate
+    if not complete_timings(text, words) or any(word['end'] > duration for word in words):
+        raise CaptionTimingError('Không lấy được đầy đủ mốc từ trong phần voice thực tế')
+    return words
 
 
 def align_words(audio, text):
@@ -85,10 +153,8 @@ def align_words(audio, text):
         language = model.detect_language(audio=samples)[0]
     result = model.align(samples, text, language=language, verbose=None, regroup=False,
                          suppress_silence=True, vad=False, failure_threshold=.2)
-    if result is None:
-        raise RuntimeError('Không tìm được mốc từ trong voice')
     words = [{'text': word.word.strip(), 'start': float(word.start), 'end': float(word.end),
-              'timing': 'aligned'} for word in result.all_words()]
+              'timing': 'aligned'} for word in result.all_words()] if result is not None else []
     if words and words[0]['end'] - words[0]['start'] < .06:
         onset = speech_onset(samples, words[0]['end'])
         if onset is not None and words[0]['end'] - onset >= .03:
@@ -100,11 +166,13 @@ def align_words(audio, text):
             onset = speech_onset(samples[int(beginning * 16000):], word['end'] - beginning)
             if onset is not None and beginning + onset < word['start']:
                 word['start'] = beginning + onset
-    words = [word for word in words if word['end'] > word['start']]
     if not complete_timings(text, words):
-        # Recover collapsed words from an independent acoustic decode only
-        # when its complete transcript matches. Never invent missing timings.
-        return transcribed_words(model.transcribe(samples, language=language, verbose=None), text)
+        # Keep sound anchors even if ASR mistranscribes an unrelated, already
+        # aligned word. Missing timings still need exact local acoustic evidence.
+        try:
+            return recover_collapsed_words(words, model.transcribe(samples, language=language, verbose=None), text)
+        except CaptionTimingError:
+            return align_with_padding(model, samples, text, language)
     return words
 
 
@@ -129,8 +197,13 @@ def ensure_words(audio, text):
         print(f'Aligning caption words to audio: {audio.name}', flush=True)
         try:
             words = align_words(audio, text)
-        except Exception:
-            raise RuntimeError('Chưa căn được phụ đề theo voice. Kiểm tra nội dung phụ đề đúng lời đọc '
-                               'và kết nối Internet khi tải model căn từ lần đầu; sau đó bấm Tiếp tục render.') from None
+        except Exception as exc:
+            logging.getLogger(__name__).exception('Caption alignment failed for %s', audio.name)
+            message = f'Chưa căn được phụ đề theo voice ({audio.name}). '
+            if isinstance(exc, ModelLoadError):
+                message += 'Không nạp được model căn từ; kiểm tra cài đặt và Internet khi tải model lần đầu. '
+            else:
+                message += 'Kiểm tra nội dung phụ đề đúng lời đọc; xem nguyên nhân chi tiết trong render.log. '
+            raise RuntimeError(message + 'Sau đó bấm Tiếp tục render.') from exc
         write_json(cache, {'version': 1, 'key': key, 'model': MODEL_NAME, 'words': words})
         return words

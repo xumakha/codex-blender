@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 from pathlib import Path
 import struct
@@ -13,6 +14,166 @@ from codex_blender import audio
 
 
 class CaptionAlignmentTests(unittest.TestCase):
+    @staticmethod
+    def collapsed_fixture():
+        text = 'Xin bạn, có một cây cầu.'
+        intervals = [(.2, .4), (.7, .7), (.8, 1), (1, 1.2), (1.3, 1.5), (1.6, 1.9)]
+        aligned = [{'text': token, 'start': start, 'end': end, 'timing': 'aligned'}
+                   for token, (start, end) in zip(text.split(), intervals)]
+        recognized = [SimpleNamespace(word=word['text'], start=word['start'], end=word['end'])
+                      for word in aligned]
+        recognized[1] = SimpleNamespace(word=' bạn', start=.5, end=.7)
+        # A mistake elsewhere must not discard a valid acoustic measurement of "bạn".
+        recognized[4].word = 'cai'
+        return text, aligned, recognized
+
+    def test_collapsed_word_recovery_keeps_other_aligned_anchors_despite_unrelated_asr_error(self):
+        text, aligned, recognized = self.collapsed_fixture()
+        original_aligned, original_recognized = deepcopy(aligned), deepcopy(recognized)
+        result = SimpleNamespace(all_words=lambda: recognized)
+        words = alignment.recover_collapsed_words(aligned, result, text)
+        self.assertTrue(alignment.complete_timings(text, words))
+        self.assertEqual(words[1], {'text': 'bạn,', 'start': .5, 'end': .7, 'timing': 'transcribed'})
+        self.assertEqual(words[:1] + words[2:], aligned[:1] + aligned[2:])
+        self.assertEqual(aligned, original_aligned)
+        self.assertEqual(recognized, original_recognized)
+
+    def test_collapsed_word_recovery_rejects_unverified_or_out_of_bounds_measurements(self):
+        def wrong_target(words):
+            words[1].word = 'ban'
+
+        def wrong_previous(words):
+            words[0].word = 'Chào'
+
+        def wrong_next(words):
+            words[2].word = 'không'
+
+        def missing_word(words):
+            words.pop()
+
+        def before_previous_end(words):
+            words[1].start = .3
+
+        def after_next_start(words):
+            words[1].end = .9
+
+        def collapsed_measurement(words):
+            words[1].end = words[1].start
+
+        def nan_start(words):
+            words[1].start = float('nan')
+
+        def infinite_end(words):
+            words[1].end = float('inf')
+
+        for change in [wrong_target, wrong_previous, wrong_next, missing_word,
+                       before_previous_end, after_next_start, collapsed_measurement,
+                       nan_start, infinite_end]:
+            with self.subTest(change=change.__name__):
+                text, aligned, recognized = self.collapsed_fixture()
+                change(recognized)
+                original = deepcopy(aligned)
+                with self.assertRaises(RuntimeError):
+                    alignment.recover_collapsed_words(
+                        aligned, SimpleNamespace(all_words=lambda: recognized), text)
+                self.assertEqual(aligned, original)
+
+    def test_collapsed_word_recovery_falls_back_to_complete_matching_transcription(self):
+        text, aligned, recognized = self.collapsed_fixture()
+        recognized[4].word = 'cây'
+        # An initial collapsed word has no two-sided anchors, so use the strict fallback.
+        aligned[0]['end'] = aligned[0]['start']
+        words = alignment.recover_collapsed_words(
+            aligned, SimpleNamespace(all_words=lambda: recognized), text)
+        self.assertTrue(alignment.complete_timings(text, words))
+        self.assertEqual({word['timing'] for word in words}, {'transcribed'})
+        self.assertEqual([(word['start'], word['end']) for word in words],
+                         [(word.start, word.end) for word in recognized])
+
+    def test_alignment_recovers_only_collapsed_word_from_independent_transcription(self):
+        import numpy as np
+        text, aligned, recognized = self.collapsed_fixture()
+        aligned_result = SimpleNamespace(all_words=lambda: [
+            SimpleNamespace(word=word['text'], start=word['start'], end=word['end'])
+            for word in aligned])
+        model = SimpleNamespace(align=lambda *args, **kwargs: aligned_result,
+                                transcribe=lambda *args, **kwargs:
+                                    SimpleNamespace(all_words=lambda: recognized))
+        samples = np.zeros(32000, dtype=np.float32).tobytes()
+        with patch.object(alignment, 'get_model', return_value=model), \
+             patch.object(alignment.subprocess, 'run', return_value=SimpleNamespace(stdout=samples)), \
+             patch.object(alignment.imageio_ffmpeg, 'get_ffmpeg_exe', return_value='ffmpeg'):
+            words = alignment.align_words(self.audio, text)
+        self.assertTrue(alignment.complete_timings(text, words))
+        self.assertEqual(words[1]['start'], .5)
+        self.assertEqual(words[1]['end'], .7)
+        self.assertEqual(words[1]['timing'], 'transcribed')
+        self.assertEqual(words[:1] + words[2:], aligned[:1] + aligned[2:])
+
+    def test_padding_retry_preserves_audio_and_removes_only_measured_padding_offset(self):
+        import numpy as np
+        samples = np.ones(32000, dtype=np.float32)
+        original = samples.copy()
+        calls = []
+
+        def padded_alignment(padded, text, **kwargs):
+            offset_samples = int(np.flatnonzero(padded)[0])
+            offset = offset_samples / 16000
+            calls.append((padded.copy(), offset_samples))
+            return SimpleNamespace(all_words=lambda: [
+                SimpleNamespace(word=' Xin', start=offset + .2, end=offset + .5),
+                SimpleNamespace(word=' chào!', start=offset + .7, end=offset + 1.1)])
+
+        model = SimpleNamespace(align=padded_alignment)
+        words = alignment.align_with_padding(model, samples, 'Xin chào!', 'vi')
+        self.assertTrue(alignment.complete_timings('Xin chào!', words))
+        for actual, expected in zip(words, self.words):
+            self.assertEqual(actual['text'], expected['text'])
+            self.assertAlmostEqual(actual['start'], expected['start'], places=5)
+            self.assertAlmostEqual(actual['end'], expected['end'], places=5)
+            self.assertNotEqual(actual['timing'], 'estimated')
+        self.assertEqual(len(calls), 1)
+        padded, leading = calls[0]
+        self.assertGreater(leading, 0)
+        self.assertGreater(len(padded), leading + len(samples))
+        np.testing.assert_array_equal(padded[leading:leading + len(samples)], original)
+        np.testing.assert_array_equal(samples, original)
+        self.assertEqual(list(self.root.iterdir()), [self.audio])
+
+    def test_padding_retry_rejects_missing_collapsed_or_out_of_audio_timings(self):
+        import numpy as np
+        cases = [('collapsed', .2, .2), ('before_audio', -.2, .4),
+                 ('after_audio', .2, 2.1), ('nonfinite', .2, float('inf'))]
+        for name, start, end in cases:
+            with self.subTest(case=name):
+                def padded_alignment(padded, text, **kwargs):
+                    offset = int(np.flatnonzero(padded)[0]) / 16000
+                    return SimpleNamespace(all_words=lambda: [
+                        SimpleNamespace(word='Xin', start=offset + start, end=offset + end)])
+
+                with self.assertRaises(RuntimeError):
+                    alignment.align_with_padding(
+                        SimpleNamespace(align=padded_alignment), np.ones(32000, dtype=np.float32), 'Xin', 'vi')
+
+    def test_incomplete_alignment_tries_acoustic_padding_after_transcription_recovery_fails(self):
+        import numpy as np
+        collapsed = SimpleNamespace(all_words=lambda: [
+            SimpleNamespace(word='Xin', start=.2, end=.2),
+            SimpleNamespace(word='chào!', start=.7, end=1.1)])
+        transcript = SimpleNamespace(all_words=lambda: [
+            SimpleNamespace(word='Sai', start=.2, end=.5)])
+        model = SimpleNamespace(align=lambda *args, **kwargs: collapsed,
+                                transcribe=lambda *args, **kwargs: transcript,
+                                detect_language=lambda **kwargs: ('vi', 1))
+        samples = np.ones(32000, dtype=np.float32).tobytes()
+        with patch.object(alignment, 'get_model', return_value=model), \
+             patch.object(alignment.subprocess, 'run', return_value=SimpleNamespace(stdout=samples)), \
+             patch.object(alignment.imageio_ffmpeg, 'get_ffmpeg_exe', return_value='ffmpeg'), \
+             patch.object(alignment, 'align_with_padding', return_value=self.words) as retry:
+            words = alignment.align_words(self.audio, 'Xin chào!')
+        self.assertEqual(words, self.words)
+        retry.assert_called_once()
+
     def test_transcription_recovery_preserves_measured_times_and_script_punctuation(self):
         result = SimpleNamespace(all_words=lambda: [
             SimpleNamespace(word=' xin', start=.24, end=.34),
@@ -24,7 +185,10 @@ class CaptionAlignmentTests(unittest.TestCase):
 
     def test_transcription_recovery_rejects_different_or_missing_spoken_words(self):
         for words in [[], [SimpleNamespace(word='sai', start=.2, end=.4)],
-                      [SimpleNamespace(word='Xin', start=.2, end=.2)]]:
+                      [SimpleNamespace(word='Xin', start=.2, end=.2)],
+                      [SimpleNamespace(word='Xin', start=-.1, end=.4)],
+                      [SimpleNamespace(word='Xin', start=float('nan'), end=.4)],
+                      [SimpleNamespace(word='Xin', start=.2, end=float('inf'))]]:
             with self.subTest(words=words), self.assertRaises(RuntimeError):
                 alignment.transcribed_words(SimpleNamespace(all_words=lambda: words), 'Xin')
 
@@ -62,10 +226,22 @@ class CaptionAlignmentTests(unittest.TestCase):
         run.assert_called_once()
 
     def test_alignment_failure_reports_action_and_never_caches_estimated_words(self):
-        with patch.object(alignment, 'align_words', side_effect=RuntimeError('internal detail')):
+        with patch.object(alignment, 'align_words', side_effect=RuntimeError('internal detail')), \
+             self.assertLogs(alignment.__name__, level='ERROR') as logs:
             with self.assertRaisesRegex(RuntimeError, 'Kiểm tra nội dung') as error:
                 alignment.ensure_words(self.audio, 'Xin chào!')
         self.assertNotIn('internal detail', str(error.exception))
+        self.assertNotIn('Internet', str(error.exception))
+        self.assertIn(self.audio.name, str(error.exception))
+        self.assertIn('internal detail', '\n'.join(logs.output))
+        self.assertIn('Traceback', '\n'.join(logs.output))
+        self.assertEqual(list(self.root.glob('*.alignment-*.json')), [])
+
+    def test_model_availability_failure_reports_model_download_guidance(self):
+        with patch.object(alignment, 'align_words', side_effect=alignment.ModelLoadError('model missing')), \
+             self.assertLogs(alignment.__name__, level='ERROR'):
+            with self.assertRaisesRegex(RuntimeError, 'model căn từ.*Internet'):
+                alignment.ensure_words(self.audio, 'Xin chào!')
         self.assertEqual(list(self.root.glob('*.alignment-*.json')), [])
 
     def test_partial_text_mismatch_keeps_measured_anchors(self):
