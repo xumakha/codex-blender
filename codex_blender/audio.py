@@ -571,8 +571,8 @@ def encode_video(path, spec, root, *, source_video=None, output=None):
             graph += [f"[{index}:a]aresample=48000,atrim=duration={window},asetpts=PTS-STARTPTS,volume={music_gain*volume},afade=t=in:d={min(.02,window/2)},afade=t=out:st={max(0,window-.1)}:d={min(.1,window/2)},adelay={round(start*1000)}:all=1[m{offset}]"]
         graph += [''.join(f'[m{i}]' for i in range(len(tracks)))+f'amix=inputs={len(tracks)}:duration=longest:normalize=0[m]']
     if voice and music:
-        if spec.get("duck_music", False):
-            graph += ["[v]asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=300[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]"]
+        if spec.get("duck_music", True):
+            graph += ["[v]asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.003:ratio=12:attack=5:release=450:makeup=1[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]"]
         else:
             graph += ["[v][m]amix=inputs=2:normalize=0,alimiter=limit=0.95:latency=1[a]"]
     elif voice:

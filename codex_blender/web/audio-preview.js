@@ -31,6 +31,7 @@ export function createAudioPreview({$,onError}){
     entry.audio.addEventListener('play',resume);
     entry.audio.addEventListener('volumechange',()=>{
       if(Math.abs(entry.audio.volume-entry.expected)<1e-6)return;
+      if(entry.control.disabled){apply(entry);return;}
       entry.control.value=String(entry.audio.volume);
       entry.control.dispatchEvent(new Event('input',{bubbles:true}));
     });

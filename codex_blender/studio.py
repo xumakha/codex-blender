@@ -55,7 +55,7 @@ class Draft(Model):
     voice_volume: float = Field(default=DEFAULT_VOICE_VOLUME, ge=0, le=2)
     music: str | None = None
     music_volume: float = Field(default=DEFAULT_MUSIC_VOLUME, ge=0, le=1)
-    duck_music: bool = False
+    duck_music: bool = True
     subtitles: str = Field(default="", max_length=10000)
     font: str | None = DEFAULT_PROJECT_FONT
     scene: SceneSpec | None = None

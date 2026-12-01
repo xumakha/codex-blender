@@ -1,0 +1,10 @@
+﻿from pathlib import Path
+for name in ('codex_blender/models.py','codex_blender/studio.py'):
+ p=Path(name);s=p.read_text(encoding='utf-8');s=s.replace('duck_music: bool = False','duck_music: bool = True');p.write_text(s,encoding='utf-8')
+p=Path('codex_blender/audio.py');s=p.read_text(encoding='utf-8').replace('spec.get("duck_music", False)','spec.get("duck_music", True)');p.write_text(s,encoding='utf-8')
+for name in ('app.js','preferences.js'):
+ p=Path('codex_blender/web')/name;s=p.read_text(encoding='utf-8');s=s.replace("'music','music-volume',","'music','music-volume','duck-music',") if name=='app.js' else s.replace("'voice-volume','generation-workflow'","'voice-volume','duck-music','generation-workflow'")
+ s=s.replace('  draft.duck_music=false;\n','').replace('    result.draft.duck_music=false;\n','');p.write_text(s,encoding='utf-8')
+p=Path('codex_blender/web/index.html');s=p.read_text(encoding='utf-8');start=s.index('<p class="helper">Nghe thử dùng mức % đang chọn.');end=s.index('<p class="helper">Nhạc ngắn',start)
+s=s[:start]+'<p class="helper">Nghe thử dùng mức % đang chọn. Khi xuất video, nhạc tự giảm lúc có lời đọc nếu bật tùy chọn bên dưới.</p><label class="toggle-row"><span><strong>Tự giảm nhạc khi có lời đọc</strong><small>Mặc định bật để nhạc không át giọng đọc.</small></span><input type="checkbox" id="duck-music" checked></label>'+s[end:];p.write_text(s,encoding='utf-8')
+p=Path('tests/test_voice_music.py');s=p.read_text(encoding='utf-8').replace('test_new_draft_scene_and_plan_share_balanced_defaults_without_ducking','test_new_draft_scene_and_plan_share_balanced_defaults_with_ducking').replace('self.assertFalse(model.duck_music)','self.assertTrue(model.duck_music)').replace('test_encoder_missing_audio_settings_uses_balanced_gains_and_keeps_music_steady','test_encoder_missing_audio_settings_uses_balanced_gains_and_ducks_music');start=s.index('    def test_encoder_missing_audio_settings');end=s.index('    def test_audio_revision',start);s=s[:start]+s[start:end].replace("self.assertNotIn('sidechaincompress',graph)","self.assertIn('sidechaincompress',graph)")+s[end:];p.write_text(s,encoding='utf-8')

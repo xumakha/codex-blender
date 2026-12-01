@@ -1,6 +1,6 @@
 export function createPreferences({$,api,toast,dimensions,getVoiceMode}){
   const key='frame-pending-preferences';
-  const fields=['fps','samples','music','music-volume','voice-id','voice-file','rate','voice-volume','duck-music','generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
+  const fields=['fps','samples','music','voice-id','voice-file','rate','duck-music','generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
   const uiFields=['aspect','resolution','assetgen-mode','assetgen-limit','assetgen-style'];
   let pending;try{pending=JSON.parse(localStorage.getItem(key)||'{}');}catch{pending={};}
   let value={video:{},ui:{}},timer,queue=Promise.resolve(),serverAvailable=true;
@@ -45,6 +45,7 @@ export function createPreferences({$,api,toast,dimensions,getVoiceMode}){
       if(!/Server Studio chưa có chức năng này|API không có trong server/.test(error.message))throw error;
       serverAvailable=false;
     }
+    if(pending.video){delete pending.video.voice_volume;delete pending.video.music_volume;remember();}
     value={video:{...saved.video,...pending.video},ui:{...saved.ui,...pending.ui}};
     if(Object.keys(pending).length)await flush();
   }
@@ -56,6 +57,8 @@ export function createPreferences({$,api,toast,dimensions,getVoiceMode}){
       for(const name of names)if(result.draft[name]!==undefined)value.video[name]=result.draft[name];
       pending.video={...value.video,...pending.video};remember();timer=setTimeout(flush,200);
     }
+    Object.assign(value.video,{voice_volume:1.3,music_volume:0.03});
+    if(pending.video){delete pending.video.voice_volume;delete pending.video.music_volume;remember();}
     const changed=Object.entries(value.video).some(([k,v])=>JSON.stringify(result.draft[k])!==JSON.stringify(v));
     Object.assign(result.draft,value.video);
     if(changed)result.scene_current=false;

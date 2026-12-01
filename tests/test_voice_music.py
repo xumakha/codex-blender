@@ -10,16 +10,16 @@ from codex_blender.sounddesign import prepare_sound, voice_and_music
 
 
 class VoiceMusicTests(unittest.TestCase):
-    def test_new_draft_scene_and_plan_share_balanced_defaults_without_ducking(self):
+    def test_new_draft_scene_and_plan_share_balanced_defaults_with_ducking(self):
         plan=VideoPlan(title='Default audio',duration=3,style='3D',shots=[{
             'title':'Hold','start':0,'end':3,'setting':'Room','actions':['Hold'],
         }])
         scene=SceneSpec(objects=[{'name':'Box','kind':'cube'}])
         for model in (studio.Draft(),scene,plan):
             with self.subTest(model=type(model).__name__):
-                self.assertEqual(model.voice_volume,1.25)
+                self.assertEqual(model.voice_volume,1.3)
                 self.assertEqual(model.music_volume,.03)
-                self.assertFalse(model.duck_music)
+                self.assertTrue(model.duck_music)
 
     def scene(self):
         return SceneSpec(duration=3,shots=[{
@@ -136,7 +136,7 @@ class VoiceMusicTests(unittest.TestCase):
             self.assertNotIn('sidechaincompress',graph)
             self.assertIn('alimiter',graph)
 
-    def test_encoder_missing_audio_settings_uses_balanced_gains_and_keeps_music_steady(self):
+    def test_encoder_missing_audio_settings_uses_balanced_gains_and_ducks_music(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             for name in ('voice.wav','selected.wav'):
@@ -147,9 +147,9 @@ class VoiceMusicTests(unittest.TestCase):
                 spec.pop(key)
             command=self.capture_command(root,spec)
             graph=command[command.index('-filter_complex')+1]
-            self.assertIn('volume=1.25,adelay',graph)
+            self.assertIn('volume=1.3,adelay',graph)
             self.assertIn('volume=0.03,afade',graph)
-            self.assertNotIn('sidechaincompress',graph)
+            self.assertIn('sidechaincompress',graph)
 
     def test_audio_revision_copies_picture_and_preserves_existing_caption_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -16,9 +16,10 @@ const preferences=createPreferences({$,api,toast,dimensions,getVoiceMode:()=>S.v
 const audioPreview=createAudioPreview({$,onError:message=>toast(message,true)});
 function toast(message, error=false) { $('toast').textContent=message; $('toast').classList.toggle('error',error); $('toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').hidden=true,error?7000:3500); }
 const safe = fn => async (...args) => { try {await fn(...args);} catch(error) {toast(error.message,true);} };
+const fixedAudio={voice_volume:1.3,music_volume:0.03};
 const numeric=['max-repair-attempts','fps','samples','rate','voice-volume','music-volume'];
 const generationFields=['generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
-const fields=[...generationFields,'title','prompt','fps','samples','voice-id','voice-file','narration','rate','voice-volume','music','music-volume','duck-music','subtitles'];
+const fields=[...generationFields,'title','prompt','fps','samples','voice-id','voice-file','narration','rate','music','duck-music','subtitles'];
 function key(id){return id.replaceAll('-','_');}
 function markDirty(){ S.dirty=true; $('save-state').textContent='Chưa lưu'; renderAssetPreparation(); }
 function dimensions(){
@@ -33,6 +34,7 @@ function readForm(){
   for(const id of fields){ const el=$(id); draft[key(id)]=el.type==='checkbox'?el.checked:numeric.includes(id)?Number(el.value):el.value; }
   draft.script="";
   draft.voice_mode=S.voiceMode;
+  Object.assign(draft,fixedAudio);
   for(const name of ['voice_file','music','font']) if(!draft[name]) draft[name]=null;
   [draft.width,draft.height]=dimensions();
   if($('scene-json').value.trim()) draft.scene=JSON.parse($('scene-json').value); else draft.scene=null;
@@ -52,6 +54,7 @@ function updateGenerationSettings(){
 function setForm(project){
   S.project=project;
   const d=project.draft;
+  for(const [name,value] of Object.entries(fixedAudio))$(name.replaceAll('_','-')).value=value;
   populateAssetSelects();
   for(const id of ['fps','samples']){
     if(![...$(id).options].some(o=>o.value===String(d[id]))){const o=new Option(`${d[id]} ${id==='fps'?'FPS':'samples'} · tùy chỉnh`,String(d[id]));$(id).add(o);}
@@ -134,7 +137,6 @@ function populateAssetSelects(){
 function updateAudio(){
   $('muted-voice-controls').hidden=false;
   $('background-only-note').hidden=true;
-  $('duck-music').closest('label').hidden=false;
   $('voice-upload').hidden=S.voiceMode!=='upload';$('voice-tts').hidden=S.voiceMode!=='tts';
   $('voice-options').hidden=!['auto','tts'].includes(S.voiceMode);
   const voice=S.voices.find(v=>v.id===$('voice-id').value);
