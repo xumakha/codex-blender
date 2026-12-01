@@ -1,6 +1,7 @@
 """Durable asset inventory with local merging and repairs limited to unfinished rows."""
 import json
 import re
+from copy import deepcopy
 from collections import Counter
 from pathlib import Path
 
@@ -24,8 +25,19 @@ class RequirementFix(Model):
     constraint: str = ''
 
 
+class ComponentTransfer(Model):
+    source_token: str
+    destination_token: str
+    object: str
+    parent: str
+    location: tuple[float, float, float]
+    rotation: tuple[float, float, float] = (0, 0, 0)
+    scale: tuple[float, float, float] = (1, 1, 1)
+
+
 class InventoryPatch(Model):
     fixes: list[RequirementFix] = Field(default_factory=list, max_length=200)
+    transfers: list[ComponentTransfer] = Field(default_factory=list, max_length=100)
     constraints: list[str] = Field(default_factory=list, max_length=100)
 
 
@@ -48,6 +60,13 @@ Keep a valid requirement ID, label and source unchanged unless validation explic
 Use constraint only for a nonphysical instruction/caption overlay incorrectly listed as an asset;
 never use it to discard required physical geometry. Explain the rule in the user's language.
 Repair only the reported defect. Preserve working model paths, transforms, pivots and rigs.
+Every requirement must remain a self-contained hierarchy. NEVER parent an object to a name
+in another requirement or copy a fake pivot to simulate that connection. For a semantic issue
+requiring attachment across requirements, use transfers: source_token, destination_token,
+object (subtree root), parent (existing destination component), and explicit LOCAL location,
+rotation (degrees), scale relative to that parent. The app moves all descendants together,
+preserving their geometry and local pivots and the destination's existing assembly.
+Do not also return a fix for either endpoint of a transfer in the same response.
 For unresolved geometry search the supplied current catalog. If nothing suitable exists, return
 the same requirement and missing brief unchanged. Do not redesign already completed assemblies.
 '''
@@ -73,6 +92,7 @@ def _read(path):
 
 def _summary(row):
     return {key: row.get(key) for key in ('id', 'label', 'source', 'role', 'count', 'missing')} | {
+        'required_links': row.get('required_links', []),
         'components': [{key: obj.get(key) for key in ('name', 'kind', 'asset', 'parent', 'repeat')}
                        for obj in row.get('objects', []) if isinstance(obj, dict)],
         'rigs': [{'name': rig.get('name'), 'root': rig.get('root'),
@@ -105,6 +125,8 @@ def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False):
                 raise ValueError('Giữ rig, xương và pivot đang hợp lệ; lỗi dữ liệu không được bỏ rig.')
     if semantic_issue:
         return
+    if any(link not in fixed.get('required_links', []) for link in old.get('required_links', [])):
+        raise ValueError('Giữ các liên kết chuyển động đã được xác nhận của assembly.')
     try:
         check_models(objects, {model['path'] for model in models}, root)
     except ValueError:
@@ -256,17 +278,26 @@ class InventorySession:
 
     def capture_patch(self, raw, targets):
         data = json.loads(raw)
-        if not isinstance(data, dict) or not isinstance(data.get('fixes'), list):
+        if not isinstance(data, dict) or not isinstance(data.get('fixes', []), list):
             raise ValueError('Bản sửa kiểm kê cần danh sách fixes.')
         self.batch_errors = []
         self.applied = set()
-        fixes = data['fixes']
+        transfer_tokens = set()
+        if data.get('transfers'):
+            try:
+                transfer_tokens = self.transfer_components(data['transfers'], targets)
+                self.applied.update(transfer_tokens)
+            except ValueError as exc:
+                self.batch_errors.append(str(exc)[:2500])
+        fixes = data.get('fixes', [])
         counts = Counter(fix['token'] for fix in fixes
                          if isinstance(fix, dict) and isinstance(fix.get('token'), str))
         by_token = {entry['token']: entry for entry in self.state['entries']}
         for item in fixes:
             try:
                 fix = RequirementFix.model_validate(item)
+                if fix.token in transfer_tokens:
+                    raise ValueError('Không sửa lại endpoint đã chuyển component trong cùng bản sửa.')
                 if fix.token not in targets or counts[fix.token] != 1:
                     raise ValueError('Bản sửa chỉ được thay đúng token đang lỗi, không đụng mục đã giữ.')
                 if bool(fix.requirement) == bool(fix.constraint.strip()):
@@ -310,6 +341,62 @@ class InventorySession:
                 self.batch_errors.append(str(exc)[:2500])
         self._constraints(data.get('constraints', []))
         self.save()
+
+    def transfer_components(self, raw, targets):
+        """Move explicit subtrees atomically; never rebuild either assembly."""
+        if not isinstance(raw, list) or len(raw) > 100:
+            raise ValueError('transfers cần danh sách tối đa 100 thao tác.')
+        transfers = [ComponentTransfer.model_validate(item) for item in raw]
+        candidate = deepcopy(self.state)
+        entries = {entry['token']: entry for entry in candidate['entries']}
+        sources, touched = set(), set()
+        for transfer in transfers:
+            source = entries.get(transfer.source_token)
+            destination = entries.get(transfer.destination_token)
+            if (source is None or destination is None or source is destination
+                    or transfer.source_token not in targets or not source.get('issue')):
+                raise ValueError('Chỉ chuyển component từ mục có lỗi liên kết sang mục đang có.')
+            old, new = source['value'], destination['value']
+            if not isinstance(old, dict) or not isinstance(new, dict):
+                raise ValueError('Endpoint chuyển component không hợp lệ.')
+            from .geometry import descendants
+            objects = {obj['name']: obj for obj in old.get('objects', [])}
+            names = {obj['name'] for obj in new.get('objects', [])}
+            if transfer.object not in objects or transfer.parent not in names:
+                raise ValueError('Component hoặc parent của thao tác chuyển không tồn tại.')
+            moved = descendants(list(objects.values()), [transfer.object])
+            if moved & names:
+                raise ValueError('Tên component chuyển sang bị trùng; giữ nguyên assembly đích.')
+            for rig in old.get('rigs', []):
+                referenced = {rig['root']} | {name for bone in rig['bones'] for name in bone['objects']}
+                if referenced & moved:
+                    raise ValueError('Không tách component khỏi rig đang có; cần sửa toàn bộ rig tương ứng.')
+            subtree = [obj for obj in old['objects'] if obj['name'] in moved]
+            root = objects[transfer.object]
+            root.update(parent=transfer.parent, location=list(transfer.location),
+                        rotation=list(transfer.rotation), scale=list(transfer.scale))
+            old['objects'] = [obj for obj in old['objects'] if obj['name'] not in moved]
+            new['objects'].extend(subtree)
+            # Persist the motion contract through screenplay and final scene validation.
+            links = old.get('required_links', [])
+            crossing = [link for link in links if (link['child'] in moved) != (link['parent'] in moved)]
+            if crossing:
+                raise ValueError('Thao tác chuyển làm đứt liên kết bắt buộc đang có.')
+            old['required_links'] = [link for link in links if link['child'] not in moved]
+            new.setdefault('required_links', []).extend(
+                link for link in links if link['child'] in moved)
+            new['required_links'].extend({'child': obj['name'], 'parent': obj['parent']}
+                                         for obj in subtree if obj.get('parent'))
+            sources.add(transfer.source_token)
+            touched.update((transfer.source_token, transfer.destination_token))
+        for token in touched:
+            error = self._error(entries[token]['value'])
+            if error:
+                raise ValueError(error)
+        for token in sources:
+            entries[token].pop('issue', None)
+        self.state = candidate
+        return touched
 
     def repair_models(self, pending):
         known = {model['path']: model for model in self.models}
@@ -363,7 +450,7 @@ class InventorySession:
 
             def valid(value):
                 remaining = requested & {item['token'] for item in self.parts()[1]}
-                supplied = {fix.token for fix in value.fixes}
+                supplied = {fix.token for fix in value.fixes} | {t.source_token for t in value.transfers}
                 if self.batch_errors or remaining or requested-supplied or requested-self.applied:
                     raise ValueError('; '.join(self.batch_errors) or 'Chưa sửa đủ các mục được yêu cầu.')
                 self.preparation()
@@ -378,7 +465,9 @@ class InventorySession:
                     self.state['searched_library'] = self.library_key
                     self.save()
                 return
-            except ValueError:
+            except ValueError as exc:
+                if not self.batch_errors:
+                    self.batch_errors.append(str(exc)[:2500])
                 self.save()
                 bad = {item['token']: item for item in self.parts()[1]}
                 current = {entry['token']: entry['value'] for entry in self.state['entries']}
@@ -388,7 +477,7 @@ class InventorySession:
                     raise
         if pending:
             raise ValueError('Đã giữ các mục hợp lệ; kiểm kê còn lỗi: '+
-                             '; '.join(item['error'] for item in pending))
+                             '; '.join(self.batch_errors or [item['error'] for item in pending]))
 
     def audit(self):
         if self.state.get('audit_version') == AUDIT_VERSION:

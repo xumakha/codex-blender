@@ -157,7 +157,8 @@ groups, using their original dimensions for placement. Empty parents have explic
 unless a deliberate local pivot is needed. Keep every requested object and setting in camera view.
 Set ground=false; use prepared floor/terrain/environment assets for physical backgrounds.
 Use each prepared requirement's rigs and component models, retaining names/hierarchy or consistently
-renaming all references. Add bone keyframes for arm/hand/leg/head gestures and object keys for expressions
+renaming all references. For required_links, preserve the exact child and parent names and their direct
+parent relation. Add bone keyframes for arm/hand/leg/head gestures and object keys for expressions
 and doors. No frozen whole model substitutes for its prepared movable parts. Nonuniform positive scales
 and model recolor/material variants are supported. Caption overlays are handled by the app.
 All keyframe and binding times are LOCAL to the shot, from 0 to end-start. Narration is handled separately.
@@ -278,6 +279,7 @@ def screenplay_context(common):
         item={key:requirement[key] for key in ('id','label','source','role','count','reason') if key in requirement}
         item['model_count']=len({obj['asset'] for obj in requirement['objects'] if obj['kind']=='model'})
         item['rigged']=bool(requirement.get('rigs'))
+        item['required_links']=requirement.get('required_links', [])
         item['components']=[{'name':obj['name'],'parent':obj.get('parent'),'kind':obj['kind']}
                             for obj in requirement['objects']]
         requirements.append(item)

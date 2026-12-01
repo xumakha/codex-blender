@@ -9,6 +9,11 @@ from .models import Model, Object, Camera, Rig, validate_objects,validate_rigs
 
 POLICY_VERSION='universal-procedural-v5-library-first'
 
+class ComponentLink(Model):
+    child: str
+    parent: str
+
+
 class PreparedRequirement(Model):
     id: str = Field(pattern=r'^[A-Za-z][A-Za-z0-9_]{0,39}$')
     label: str = Field(min_length=1,max_length=200)
@@ -19,6 +24,7 @@ class PreparedRequirement(Model):
     # Model objects and invisible parents only. These are assembled BEFORE screenplay.
     objects: list[Object] = Field(default_factory=list,max_length=150)
     rigs: list[Rig] = Field(default_factory=list,max_length=30)
+    required_links: list[ComponentLink] = Field(default_factory=list,max_length=150)
     missing: str = Field(default='',max_length=2000)
 
 class AssetPreparation(Model):
@@ -49,6 +55,9 @@ Prepare each requirement as a concrete reusable assembly using objects with kind
 paths, or kind=empty for invisible group/pivot parents. Arrange complementary library components where
 no single model fits, e.g. a motor, shaft, gears and frame. Set ground origins and explicit transforms.
 Use count/repeat for required quantities. Each component must have a clear role in the requirement.
+Keep mechanically connected parts in the SAME requirement, with real local parent links.
+Separate requirements must have self-contained hierarchies; never reference an external parent.
+Declare required_links (child, parent) for attachments that must survive shot staging and animation.
 Geometry is a reusable prototype, NOT one asset per visible instance. Group identical shapes in ONE
 requirement, with count and repeat for quantity. Reuse the SAME catalog path for all copies, including
 across shots and requirements. Position, rotation, size, color, temperature and motion do not require
@@ -157,6 +166,10 @@ def validate_requirement(requirement,models,prompt,root):
     check_models(requirement.objects,allowed,root)
     validate_objects(requirement.objects,Camera(),1)
     validate_rigs(requirement.rigs,requirement.objects,1)
+    objects = {obj.name: obj for obj in requirement.objects}
+    for link in requirement.required_links:
+        if link.child not in objects or link.parent not in objects or objects[link.child].parent != link.parent:
+            raise ValueError(f'{requirement.label}: liên kết bắt buộc không hợp lệ: {link.child} → {link.parent}')
     if any(o.keyframes for o in requirement.objects):raise ValueError('Chưa tạo animation trong bước chuẩn bị assets')
     if sum(model_counts(requirement.objects).values())<requirement.count:
         raise ValueError(f'{requirement.label}: chưa chuẩn bị đủ số lượng {requirement.count}')
@@ -218,6 +231,11 @@ def check_design_assets(brief,design,preparation,root):
     ownership=element_ownership(templates,design.element_bindings)
     for element in brief.elements:
         if element.construction=='overlay':continue
+        for link in requirements[element.requirement_id].required_links:
+            objects = {obj.name: obj for obj in design.objects}
+            if link.child not in objects or link.parent not in objects or objects[link.child].parent != link.parent:
+                raise ValueError(f'{element.label}: phải giữ liên kết {link.child} → {link.parent}; '
+                                 'giữ tên và parent của các component liên kết khi dựng cảnh')
         binding=next((b for b in design.element_bindings if b.element_id==element.id),None)
         if binding is None:raise ValueError(f'{element.label}: thiếu nhóm vật thể từ assets')
         owned=ownership[element.id];models=[o for o in design.objects if o.name in owned and o.kind=='model']
