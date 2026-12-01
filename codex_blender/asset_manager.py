@@ -116,7 +116,8 @@ class AssetManager:
                 'attachment_points':meta.get('attachment_points',{}),'pivot':meta.get('pivot',[0,0,0]),
                 'animation_support':meta.get('animation_support',['transform']),
                 'preview_image':item['preview'],'version':meta.get('version',1)}
-            if meta.get('assembly_recipe'):entry['assembly_recipe']=meta['assembly_recipe']
+            for key in ('assembly_recipe','reuse_key','reuse_sources'):
+                if meta.get(key):entry[key]=meta[key]
             previous=entries.get(entry['asset_id'])
             if previous and previous['source_file']!=entry['source_file']:raise ValueError('Duplicate asset ID with different source')
             entries[entry['asset_id']]={**(previous or {}),**entry}

@@ -9,6 +9,9 @@ from unittest.mock import Mock, patch
 from codex_blender import asset_recovery as recovery, studio
 from codex_blender.asset_generation import GeneratedAssembly, generate_missing
 from codex_blender.asset_preparation import PreparedRequirement
+from codex_blender.asset_manager import AssetManager
+from codex_blender.asset_context import select_models
+from codex_blender.asset_preparation import model_inventory
 from codex_blender.library import catalog
 from codex_blender.models import Object
 from codex_blender.process_control import ProcessPaused, ProjectDeleted
@@ -165,6 +168,111 @@ class AssetRecoveryTests(unittest.TestCase):
         self.assertEqual(planner.call_count, 1)
         worker.assert_not_called()
         self.assertEqual(self.requirement.missing, '')
+
+    def test_completed_asset_is_saved_and_reused_by_another_video(self):
+        requested = self.requirement.model_copy(deep=True)
+        recipe = {'objects': [
+            Object(name='root', kind='empty').model_dump(mode='json'),
+            Object(name='feather', kind='model', asset='reference.glb', parent='root',
+                   asset_pivot=(.1, 0, .2)).model_dump(mode='json')],
+            'rigs': [{'name': 'FeatherRig', 'root': 'root', 'bones': [
+                {'name': 'bend', 'head': [0, 0, 0], 'tail': [0, 0, 1], 'objects': ['feather']}]}]}
+
+        def export(options, *args, **kwargs):
+            self.exported(options)
+            for name in ('assembly.json', 'result.json'):
+                (Path(options['folder'])/name).write_text(json.dumps(recipe), encoding='utf-8')
+
+        with patch.object(recovery, '_run_export', side_effect=export):
+            self.run_asset(Mock(return_value=self.original))
+        output = self.state()['output']
+        registered = next(entry for entry in AssetManager(self.root).read()['assets']
+                          if entry['source_file'] == output+'/assembly.glb')
+        self.assertEqual(registered['name'], 'Quill')
+        self.assertTrue(registered['reuse_key'])
+        self.assertTrue(registered['reuse_sources'])
+        self.assertEqual(registered['assembly_recipe'], output+'/assembly.json')
+        inventory = model_inventory(catalog(self.root), self.root)
+        selected = select_models(inventory, 'Quill', limit=1)
+        assembly = next(item for item in selected if item['path'] == registered['source_file'])
+        self.assertTrue(assembly['rigged'])
+        self.assertEqual(assembly['prepared_assembly']['objects'][1]['asset_pivot'], [.1, 0, .2])
+
+        first_pid = self.pid
+        self.draft = self.draft.model_copy(update={'title': 'Next video', 'fps': 60, 'width': 1920,
+                                                  'height': 1080, 'voice_mode': 'none'})
+        self.pid = studio.create_project(self.draft)['id']
+        self.assertNotEqual(self.pid, first_pid)
+        requested.id = 'another_inventory_id'
+        self.requirement = requested
+        planner = Mock()
+        with patch.object(recovery, '_run_export') as worker:
+            self.run_asset(planner)
+        planner.assert_not_called()
+        worker.assert_not_called()
+        self.assertEqual(self.requirement.missing, '')
+        self.assertEqual(self.requirement.objects[1].asset_pivot, (.1, 0, .2))
+        self.assertEqual(self.requirement.objects[1].parent, 'root')
+        self.assertEqual(self.requirement.rigs[0].bones[0].objects, ['feather'])
+        self.assertEqual(self.state()['output'], output)
+        self.assertEqual(len(list((self.root/'generated/auto-prepared').iterdir())), 1)
+
+    def test_changed_asset_files_are_not_reused_across_videos(self):
+        requested = self.requirement.model_copy(deep=True)
+        with patch.object(recovery, '_run_export', side_effect=self.exported):
+            self.run_asset(Mock(return_value=self.original))
+        output = self.state()['output']
+        # The replacement is a valid GLB, but is no longer the validated source geometry.
+        document = json.dumps({'asset': {'version': '2.0'}, 'meshes': [{'name': 'Changed', 'primitives': []}]}).encode()
+        document += b' '*(-len(document) % 4)
+        (self.root/'reference.glb').write_bytes(
+            struct.pack('<4sIII4s', b'glTF', 2, 20+len(document), len(document), b'JSON')+document)
+        self.pid = studio.create_project(self.draft)['id']
+        self.requirement = requested
+        planner = Mock(return_value=self.original)
+        with patch.object(recovery, '_run_export', side_effect=self.exported) as worker:
+            self.run_asset(planner)
+        planner.assert_called_once()
+        worker.assert_called_once()
+        self.assertNotEqual(self.state()['output'], output)
+        self.assertTrue((self.root/output/'assembly.glb').is_file())
+
+    def test_missing_or_invalid_completed_exports_are_not_reused_across_videos(self):
+        requested = self.requirement.model_copy(deep=True)
+        with patch.object(recovery, '_run_export', side_effect=self.exported):
+            self.run_asset(Mock(return_value=self.original))
+        output = self.state()['output']
+        for name in ('assembly.blend', 'preview.png', 'assembly.glb', 'assembly.json', 'result.json'):
+            with self.subTest(file=name):
+                path = self.root/output/name
+                saved = path.read_bytes()
+                path.write_bytes(b'invalid')
+                self.pid = studio.create_project(self.draft)['id']
+                self.requirement = requested.model_copy(deep=True)
+                # Stop at the planner to prove the corrupt library result was not accepted.
+                with patch.object(recovery, '_run_export') as worker:
+                    planner = Mock(side_effect=RuntimeError('Fresh generation required'))
+                    with self.assertRaisesRegex(RuntimeError, 'Fresh generation required'):
+                        self.run_asset(planner)
+                planner.assert_called_once()
+                worker.assert_not_called()
+                path.write_bytes(saved)
+
+    def test_reuse_signature_preserves_style_references_and_requested_articulation(self):
+        key = recovery._reuse_key(self.draft, self.requirement, self.root)
+        different_id = self.requirement.model_copy(update={'id': 'new_id', 'reason': 'Another explanation'})
+        self.assertEqual(recovery._reuse_key(self.draft, different_id, self.root), key)
+        for update in ({'missing': 'Build a rigid feather'}, {'source': 'A quill with moving barbs'}, {'count': 2}):
+            with self.subTest(update=update):
+                self.assertNotEqual(recovery._reuse_key(self.draft, self.requirement.model_copy(update=update), self.root), key)
+        styled = self.draft.model_copy(update={'style': 'Metal sculpture'})
+        self.assertNotEqual(recovery._reuse_key(styled, self.requirement, self.root), key)
+        reference = self.root/'reference.png'
+        reference.write_bytes(b'first image')
+        draft = self.draft.model_copy(update={'references': ['reference.png']})
+        first = recovery._reuse_key(draft, self.requirement, self.root)
+        reference.write_bytes(b'changed image')
+        self.assertNotEqual(recovery._reuse_key(draft, self.requirement, self.root), first)
 
     def test_invalid_rig_in_export_is_not_published(self):
         planner = Mock(return_value=self.original)

@@ -462,10 +462,11 @@ def pace_plan_to_speech(plan, root):
             for key in shot.camera.keyframes:
                 key.time *= animation_scale
         shot.start = old_start + offset
-        shot.end = shot.start + new_duration
-        delta = new_duration - old_duration
-        if delta > 0:
-            offset += delta
+        # Global cue ends and local duration sums can differ by a floating-point
+        # ULP. Keep the measured speech endpoint, without clipping speech or
+        # weakening the timeline validator.
+        shot.end = max([shot.start + new_duration, *(cue.end for cue in shot.narration)])
+        offset = shot.end - old_end
         additions.append((old_end, offset))
 
     def shifted(time):
@@ -480,7 +481,7 @@ def pace_plan_to_speech(plan, root):
     for cue in [*plan.effects, *plan.music_cues]:
         cue.start = shifted(cue.start)
         cue.end = shifted(cue.end)
-    plan.duration += offset
+    plan.duration = shots[-1].end
     return type(plan).model_validate(plan.model_dump())
 
 

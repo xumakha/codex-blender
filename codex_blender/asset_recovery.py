@@ -57,6 +57,61 @@ def _read_json(path, default=None):
         return default
 
 
+def _file_hash(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _reuse_key(draft, requirement, root):
+    """Identify the same asset request across projects, independently of video settings."""
+    request = {key: ' '.join(getattr(requirement, key).split())
+               for key in ('label', 'source', 'missing', 'role')}
+    request.update(version=1, count=requirement.count, style=draft.style,
+                   references=[_file_hash(asset_path(name, root)) for name in draft.references])
+    return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _remember_reuse(folder, root, staging, key, requirement, objects, rigs):
+    """Persist lookup metadata with the validated assembly, before library publication."""
+    metadata_path = folder/'assembly.asset.json'
+    metadata = _read_json(metadata_path, {})
+    if not isinstance(metadata, dict):
+        metadata = {}
+    relative = folder.relative_to(staging).as_posix()
+    metadata.setdefault('name', requirement.label)
+    metadata.setdefault('description', requirement.missing or requirement.source)
+    metadata.setdefault('tags', ['auto-prepared', 'assembly'])
+    metadata.setdefault('source', 'blender')
+    metadata.update(assembly_recipe=relative+'/assembly.json', preview=relative+'/preview.png',
+                    rigged=bool(rigs), component_assets=sorted({obj.asset for obj in objects if obj.asset}),
+                    reuse_key=key)
+    sources = sorted({relative+'/assembly.glb', relative+'/assembly.json',
+                      *(obj.asset for obj in objects if obj.asset)})
+    metadata['reuse_sources'] = []
+    for name in sources:
+        staged = _inside(staging, name)
+        source = staged if staged.is_file() else asset_path(name, root)
+        metadata['reuse_sources'].append({'path': name, 'sha256': _file_hash(source)})
+    write_json(metadata_path, metadata)
+
+
+def _reusable_folders(root, key):
+    from .asset_manager import AssetManager
+    for entry in AssetManager(root).read()['assets']:
+        if entry.get('reuse_key') != key or not entry.get('reuse_sources'):
+            continue
+        try:
+            model = asset_path(entry['source_file'], root)
+            if model.name != 'assembly.glb':
+                continue
+            if any(_file_hash(asset_path(item['path'], root)) != item['sha256']
+                   for item in entry['reuse_sources']):
+                continue
+            yield model.parent.relative_to(root).as_posix()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # Removed or changed assets must go through normal generation/repair.
+
+
 def _tail(path, limit=16000):
     try:
         with path.open('rb') as stream:
@@ -201,8 +256,9 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                 'error': state.get('feedback', {}).get('error', '')}
             studio.save_project(pid, asset_repairs=repairs, planning_detail=detail)
 
-    # Retain legacy completed assemblies, and the last successful repaired version.
-    cached = [state.get('output'), 'generated/auto-prepared/'+seed]
+    # Retain legacy project checkpoints, then look for the same completed asset in the library.
+    reuse_key = _reuse_key(draft, requirement, root)
+    cached = [state.get('output'), 'generated/auto-prepared/'+seed, *_reusable_folders(root, reuse_key)]
     for relative in dict.fromkeys(path for path in cached if path):
         folder = _inside(root, relative)
         if not (folder/'result.json').exists():
@@ -296,7 +352,8 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                             _run_export(options, work, pid, force_cpu=True)
                         else:
                             raise exc
-            _recipe(folder, root, models, requirement.count, staging)
+            objects, rigs = _recipe(folder, root, models, requirement.count, staging)
+            _remember_reuse(folder, root, staging, reuse_key, requirement, objects, rigs)
             checkpoint(pid)
             state['output'] = relative
             save('publishing', 'Đang lưu asset đã kiểm tra: '+requirement.label)
