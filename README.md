@@ -253,3 +253,11 @@ Giữ các chế độ voice hiện có. Chọn Không voice hoặc file thu s�
 ```
 
 Lệnh này tạo dự án local và job render mới, dùng thiết lập đầu ra đã lưu cho các trường JSON bỏ trống. Có thể theo dõi job trong Studio. Kiểm tra đầy đủ bằng `scripts/qa_local_video.py` (MP4 thật, không gọi AI), `scripts/qa_local_video_ui.py` (giao diện trên dữ liệu tách biệt) và `tests/test_local_video.py`.
+
+### Bundled project font
+
+New projects and karaoke captions use the bundled Montserrat Black font by default.
+The font and its OFL license are packaged under `codex_blender/resources/fonts/`.
+Missing saved fonts automatically fall back to this bundled font, including on a fresh
+machine with an empty asset library. Existing valid custom font selections are preserved.
+No Windows font installation or network download is required.

@@ -7,3 +7,7 @@ assets/*
 .env
 .cache/npm-onboard/
 studio-data/
+
+build/
+.cache/font-install/
+.cache/pip/

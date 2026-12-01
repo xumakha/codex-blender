@@ -134,6 +134,9 @@ def validate_assets(spec, root: Path | None = None, *, geometry=True):
     if spec.audio:
         if asset_path(spec.audio, root).suffix.lower() not in {".wav", ".mp3", ".ogg", ".m4a"}:
             raise ValueError("Audio must be wav, mp3, ogg or m4a")
+    if spec.font:
+        from .fonts import ensure_font
+        spec.font = ensure_font(root or assets_dir(), spec.font)
     if spec.font and asset_path(spec.font, root).suffix.lower() not in {".ttf", ".otf"}:
         raise ValueError("Font must be ttf or otf")
     for name in (spec.voice_audio, spec.music):

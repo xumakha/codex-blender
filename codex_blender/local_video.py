@@ -54,9 +54,9 @@ def compile_document(text, root, defaults):
     for key in ('fps', 'width', 'height', 'samples'):
         data.setdefault(key, getattr(defaults, key))
     data['font'] = defaults.font or data.get('font')
-    if data.get('captions') and not data['font']:
+    if data.get('font') or data.get('captions'):
         from .fonts import ensure_font
-        data['font'] = ensure_font(root)
+        data['font'] = ensure_font(root, data.get('font'))
     # Reuse validated shared unit geometry when it already exists in this library.
     paths = {model['path'] for model in models}
     for group in data.get('shots') or [data]:

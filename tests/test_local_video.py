@@ -121,7 +121,7 @@ class LocalVideoTests(unittest.TestCase):
 
     def test_captions_automatically_use_bundled_montserrat(self):
         scene, _ = local_video.compile_document(document(captions=True), self.assets, self.draft)
-        self.assertIn('Montserrat-Black', scene.font)
+        self.assertEqual(scene.font, 'fonts/Montserrat-Black.ttf')
         self.assertTrue((self.assets / scene.font).is_file())
 
 

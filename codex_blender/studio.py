@@ -13,6 +13,7 @@ from typing import Literal
 
 import psutil
 from pydantic import Field, model_validator
+from .fonts import DEFAULT_PROJECT_FONT
 from .models import Model, SceneSpec, MAX_DURATION, DEFAULT_VOICE_VOLUME, DEFAULT_MUSIC_VOLUME
 from .planning import signature, object_names, prompt_contract
 from .config import ROOT, DATA, OUTPUTS, assets_dir, asset_path, validate_assets, blender_command, ModelAssetError
@@ -55,7 +56,7 @@ class Draft(Model):
     music_volume: float = Field(default=DEFAULT_MUSIC_VOLUME, ge=0, le=1)
     duck_music: bool = False
     subtitles: str = Field(default="", max_length=10000)
-    font: str | None = None
+    font: str | None = DEFAULT_PROJECT_FONT
     scene: SceneSpec | None = None
     source_signature: str | None = None
 

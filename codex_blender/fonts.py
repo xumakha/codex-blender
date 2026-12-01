@@ -6,8 +6,7 @@ import struct
 import threading
 import uuid
 
-from .config import asset_path
-
+DEFAULT_PROJECT_FONT = 'fonts/Montserrat-Black.ttf'
 LOCK = threading.Lock()
 VIETNAMESE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzĂăÂâĐđÊêÔôƠơƯư' + ''.join(map(chr, range(0x1EA0, 0x1EFA)))
 
@@ -58,14 +57,30 @@ def supports_vietnamese(path):
 
 
 def ensure_font(root, preferred=None):
+    root = Path(root).resolve()
+    source = None
+    target = None
     if preferred:
-        if not supports_vietnamese(asset_path(preferred, root)):
-            raise ValueError('Font đã chọn thiếu ký tự tiếng Việt. Chọn font TTF/OTF hỗ trợ đầy đủ dấu.')
-        return preferred
+        target = (root / preferred).resolve()
+        if not target.is_relative_to(root):
+            raise ValueError('Assets must be inside the configured assets directory')
+        if target.suffix.lower() not in {'.ttf', '.otf'}:
+            raise ValueError('Font must be ttf or otf')
+        if target.is_file():
+            if not supports_vietnamese(target):
+                raise ValueError('Font đã chọn thiếu ký tự tiếng Việt. Chọn font TTF/OTF hỗ trợ đầy đủ dấu.')
+            return preferred
+        # Restore shipped fonts on a fresh machine; missing custom fonts use Montserrat.
+        bundled = Path(__file__).parent / 'resources' / 'fonts' / target.name
+        if bundled.is_file():
+            source = bundled
+        else:
+            source = caption_font()
+            target = root / DEFAULT_PROJECT_FONT
     with LOCK:
-        source = caption_font()
+        source = source or caption_font()
         checksum = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
-        target = root / 'fonts' / f'Montserrat-Black-{checksum}.ttf'
+        target = target or root / 'fonts' / f'Montserrat-Black-{checksum}.ttf'
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.is_file():
             partial = target.with_name(target.name + '.' + uuid.uuid4().hex + '.partial')
