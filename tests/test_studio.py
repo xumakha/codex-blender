@@ -210,7 +210,7 @@ class StudioTests(unittest.TestCase):
             elif output.name.startswith('screenplay-'):
                 from codex_blender.director import ScreenplayPlan
                 from tests.screenplay_fixtures import screenplay_value
-                value=ScreenplayPlan(title='Box',duration=12,style='Library',shots=[{'title':'Rotate','start':0,'end':12,'setting':'Studio','actions':['Rotate the box'],'elements':[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','appearance':'Blue box','construction':'asset','requirement_id':'box'}]}])
+                value=ScreenplayPlan(title='The blue box turns around',project_name='HỘP XANH',duration=12,style='Library',shots=[{'title':'Rotate','start':0,'end':12,'setting':'Studio','actions':['Rotate the box'],'elements':[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','appearance':'Blue box','construction':'asset','requirement_id':'box'}]}])
                 task=json.loads(kwargs['input'].split('INPUT:\n',1)[1])
                 value=screenplay_value(value,'Hộp xanh',task,output.name.rsplit('-',1)[0])
             else:
@@ -225,6 +225,9 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(saved['state'],'ready',saved.get('error'))
         self.assertEqual(stages,['assets','assets','screenplay','screenplay','shot'])
         self.assertTrue(saved['asset_preparation']['ready'])
+        self.assertEqual(saved['draft']['title'], 'HỘP XANH')
+        self.assertEqual(saved['draft']['scene']['title'], 'The blue box turns around')
+        self.assertEqual(saved['draft']['scene']['project_name'], 'HỘP XANH')
         self.assertIn(str(image),captured['cmd'])
         self.assertIn('art-direction references',captured['task'])
         self.assertEqual(saved['draft']['scene']['shots'][0]['objects'][0]['name'],'box')
@@ -252,7 +255,7 @@ class StudioTests(unittest.TestCase):
             requests[stage] = (cmd, json.loads(kwargs['input'].split('INPUT:\n', 1)[1]))
             if stage.startswith('screenplay'):
                 from tests.screenplay_fixtures import screenplay_value
-                value = VideoPlan(title='Box', duration=12, style='Soft voxel', shots=[
+                value = VideoPlan(title='The blue box turns around', project_name='HỘP XANH', duration=12, style='Soft voxel', shots=[
                     {'title': 'Rotate', 'start': 0, 'end': 12, 'setting': 'Studio', 'actions': ['Rotate the box'],
                      'elements': [{'id': 'box', 'label': 'Box', 'source': 'Hộp xanh', 'role': 'prop', 'appearance': 'Blue box'}]}])
                 value=screenplay_value(value,'Hộp xanh',requests[stage][1],stage)
@@ -281,6 +284,9 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(requests['shot-01-review'][0].count('-i'), 1)
         self.assertIn(str(preview), requests['shot-01-review'][0])
         self.assertEqual(saved['generation']['generated'], 1)
+        self.assertEqual(saved['draft']['title'], 'HỘP XANH')
+        self.assertEqual(saved['draft']['scene']['title'], 'The blue box turns around')
+        self.assertEqual(saved['draft']['scene']['project_name'], 'HỘP XANH')
         task = requests['screenplay-outline'][1]
         self.assertEqual(task['preferred_voice_id'], audio.ELEVENLABS_VOICE_ID)
         self.assertIn(audio.ELEVENLABS_VOICE_ID, {voice['id'] for voice in task['voices']})

@@ -33,6 +33,7 @@ class OutlineScene(Model):
 
 class StoryOutline(Model):
     title: str = Field(min_length=1, max_length=200)
+    project_name: str | None = Field(default=None, min_length=1, max_length=80)
     style: str = Field(max_length=3000)
     characters: list[str] = Field(default_factory=list, max_length=30)
     captions: bool = False
@@ -100,6 +101,9 @@ class DirectSceneScripts(Model):
 
 
 OUTLINE = '''Create only a SHORT ordered outline for the COMPLETE prompt, not a full screenplay.
+Set project_name to a concise uppercase name of the main subject (usually 2-6 words, at most 80 characters).
+Use the subject itself, without introductory slogans, episode labels or the full headline. Keep title as
+the complete video title; keep the complete title, wording and narration in the requested content.
 Keep EVERY requested scene/setting change, action, quoted sentence and ending in order.
 Each shot.source is a SHORT exact excerpt identifying that scene. section_ids refer to supplied
 source_sections; the app retrieves the complete passages locally. Do not copy the full prompt.
@@ -445,7 +449,7 @@ class ScreenplaySession:
             shots.append(shot)
             effects.extend(self.events(script.effects, shot.start, shot.end, SoundCue, 'kind'))
             music.extend(self.events(script.music_cues, shot.start, shot.end, MusicCue, 'style'))
-        plan = VideoPlan(title=outline.title, style=outline.style, characters=outline.characters,
+        plan = VideoPlan(title=outline.title, project_name=outline.project_name, style=outline.style, characters=outline.characters,
             duration=shots[-1].end, shots=shots, fps=outline.fps or self.draft.fps,
             width=outline.width or self.draft.width, height=outline.height or self.draft.height,
             captions=outline.captions, font=self.common.get('default_font'),

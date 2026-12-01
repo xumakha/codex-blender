@@ -84,7 +84,7 @@ async def bootstrap(request):
         command, error = None, str(exc)
     return JSONResponse({"application": "frame-studio", "server_revision": SERVER_REVISION, "settings": library.settings(), "assets": library.catalog(), "projects": studio.projects(),
                          "voices": voice_options(), "blender_ready": bool(command), "blender_error": error,
-                         "codex_available": codex_available, "capabilities": ["delete_project", "shutdown_server"]})
+                         "codex_available": codex_available, "capabilities": ["delete_project", "shutdown_server", "named_video_downloads"]})
 
 
 async def shutdown_server(request):
@@ -307,12 +307,17 @@ async def job_detail(request):
 
 async def job_artifact(request):
     name = request.path_params["name"]
-    if name not in {"preview.png","scene.blend","scene.json","video.mp4","render.log","ngoi-nha-10-tang-5s.mp4"}:
+    jid = request.path_params["jid"]
+    details = status(jid) if name.endswith('.mp4') else None
+    named_video = details['video_filename'] if details else None
+    if name not in {"preview.png","scene.blend","scene.json","video.mp4","render.log","ngoi-nha-10-tang-5s.mp4",named_video}:
         raise ValueError("File kết quả không hợp lệ")
-    path = job_path(request.path_params["jid"])/name
+    # Both public names stream the stable artifact, so renames cannot invalidate old jobs.
+    path = job_path(jid)/('video.mp4' if name == named_video else name)
     if not path.is_file():
         return JSONResponse({"error":"File chưa sẵn sàng"},status_code=404)
-    return FileResponse(path,filename=name if request.query_params.get("download") else None)
+    filename = named_video if name in {'video.mp4', named_video} else name
+    return FileResponse(path,filename=filename if request.query_params.get("download") else None)
 
 
 async def history(request):

@@ -113,7 +113,9 @@ def plan_project(pid, draft, root, auto_render=False, render_mode='video'):
     checkpoint(pid)
     latest = draft.model_copy(deep=True)
     latest.scene = scene
-    latest.title, latest.duration = scene.title, scene.duration
+    from .project_naming import topic_name
+    scene.project_name = topic_name(scene.title, scene.project_name)
+    latest.title, latest.duration = scene.project_name, scene.duration
     latest.fps, latest.width, latest.height = scene.fps, scene.width, scene.height
     latest.font = draft.font or scene.font
     latest.source_signature = signature(latest)

@@ -13,6 +13,7 @@ from .jobs import job_path, write_json
 from .audio import encode_video
 from .pause_control import checkpoint
 from .render_artifacts import complete_png, complete_blend
+from .export_naming import job_project_name, publish_video_alias
 
 
 def render_attempt(command, path, env):
@@ -119,6 +120,9 @@ def main():
             subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-xerror',
                             '-i', str(path / 'video.mp4'), '-map', '0:v:0', '-frames:v', '1',
                             '-f', 'null', '-'], check=True, timeout=60)
+            name = job_project_name(data['id'], data)
+            named_video = publish_video_alias(path, name)
+            update(project_name=name, video_filename=named_video.name)
         checkpoint(path)
         update(state="completed")
         print("Render completed successfully", flush=True)

@@ -270,6 +270,8 @@ class Shot(ShotBrief, ShotDesign):
 
 class VideoPlan(Model):
     title: str = Field(max_length=200)
+    project_name: str | None = Field(default=None, min_length=1, max_length=80,
+        description='Short uppercase topic name for the project, distinct from the full video title')
     duration: float = Field(gt=0, le=MAX_DURATION)
     fps: int = Field(default=24, ge=1, le=60)
     width: int = Field(default=540, ge=64, le=3840, multiple_of=2)
@@ -401,6 +403,8 @@ def validate_objects(objects, camera, duration):
 
 class SceneSpec(Model):
     title: str = Field(default="Codex Blender Video", max_length=200)
+    project_name: str | None = Field(default=None, min_length=1, max_length=80,
+        description='Short uppercase topic name for the project, distinct from the full video title')
     prompt: str = Field(default="", max_length=70002)
     content: str = Field(default="", max_length=50000)
     duration: float = Field(default=5, ge=0.1, le=MAX_DURATION)

@@ -4,7 +4,7 @@ from codex_blender.screenplay_planning import StoryOutline, SceneScripts, Direct
 
 def screenplay_value(plan, prompt, task, stage):
     if stage == 'screenplay-outline':
-        data = {key: getattr(plan, key) for key in ('title', 'style', 'characters', 'captions',
+        data = {key: getattr(plan, key) for key in ('title', 'project_name', 'style', 'characters', 'captions',
             'music', 'music_style', 'fps', 'width', 'height', 'unsupported', 'warnings')}
         data['shots'] = [{'id': f'scene_{i+1:02d}', 'title': shot.title, 'source': prompt[:1500],
             'section_ids': [0], 'goal': shot.setting,

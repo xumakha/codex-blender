@@ -16,6 +16,7 @@ from .config import ROOT, asset_path, validate_assets, codex_command, codex_envi
 from .library import catalog
 from .asset_context import select_models, compact_model
 from .sounddesign import voice_and_music
+from .project_naming import topic_name
 from .process_control import checkpoint, ProcessPaused
 from .progress import update as progress
 from .models import Model, GeometryElement, ShotBrief, SceneSpec, VideoPlan, ShotDesign, Shot, validate_objects, validate_rigs
@@ -69,6 +70,8 @@ the entire pipeline status. Mention missing attached art references if the promp
 """
 
 BRIEF = """Compile the ENTIRE prompt into a timed screenplay before choosing geometry or models.
+Set project_name to the concise main subject in UPPERCASE (usually 2-6 words, maximum 80 characters).
+Keep title as the full video title. Do not copy introductory slogans or the full headline into project_name.
 Accept any video genre: education, stories, ads, products, architecture, infographics, history, fantasy,
 comedy, nature, explainers or typography. Derive visual language, staging and pacing from THIS prompt;
 do not constrain it to inventor/science/toy templates. Genre names are never unsupported operations.
@@ -619,6 +622,7 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
     progress(pid,'screenplay',0,1,'Đang tạo kịch bản phân cảnh')
     save_project(pid, planning_detail="Đang đọc toàn bộ prompt, tách phân cảnh và lời thoại")
     def validate_plan(value):
+        value.project_name = topic_name(value.title, value.project_name)
         voice_and_music(value, draft.music, draft.music_volume)
         if draft.font or not value.font:
             value.font = default_font
@@ -683,7 +687,7 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
             shot_path.write_text(design.model_dump_json(indent=2),encoding='utf-8')
         shots.append(Shot(**brief.model_dump(), **design.model_dump()))
         progress(pid,'scenes',index+1,len(plan.shots),brief.title)
-    scene = SceneSpec(title=plan.title, prompt=draft.prompt, duration=plan.duration, fps=plan.fps,
+    scene = SceneSpec(title=plan.title, project_name=plan.project_name, prompt=draft.prompt, duration=plan.duration, fps=plan.fps,
         width=plan.width, height=plan.height, samples=draft.samples, shots=shots,
         font=plan.font, music=plan.music, music_style=plan.music_style, music_cues=plan.music_cues,
         cache_reusable_assets=draft.cache_reusable_assets, warnings=(plan.warnings + warnings)[:30],
@@ -694,7 +698,7 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
     with LOCK:
         latest = draft.model_copy(deep=True)
         latest.scene = scene
-        latest.title, latest.duration = plan.title, plan.duration
+        latest.title, latest.duration = plan.project_name, plan.duration
         latest.fps, latest.width, latest.height = plan.fps, plan.width, plan.height
         latest.voice_mode = draft.voice_mode
         latest.narration = draft.narration if draft.voice_mode=='tts' and draft.narration.strip() else "\n".join(cue.text for shot in shots for cue in shot.narration)
@@ -710,6 +714,8 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
             render_project(pid, render_mode)
 
 BRIEF_DIRECT = """Compile the ENTIRE prompt into a timed screenplay before choosing geometry or models.
+Set project_name to the concise main subject in UPPERCASE (usually 2-6 words, maximum 80 characters).
+Keep title as the full video title. Do not copy introductory slogans or the full headline into project_name.
 Accept any video genre: education, stories, ads, products, architecture, infographics, history, fantasy,
 comedy, nature, explainers or typography. Derive visual language, staging and pacing from THIS prompt;
 do not constrain it to inventor/science/toy templates. Genre names are never unsupported operations.
@@ -901,6 +907,7 @@ def plan_direct_project(pid, draft, root, auto_render=False, render_mode="video"
     contract = prompt_contract(draft.prompt)
 
     def validate_plan(value):
+        value.project_name = topic_name(value.title, value.project_name)
         voice_and_music(value, draft.music, draft.music_volume)
         if draft.font or not value.font:
             value.font = default_font
@@ -1053,7 +1060,7 @@ def plan_direct_project(pid, draft, root, auto_render=False, render_mode="video"
         progress.update(reused=reused, generated=generated)
         update(f'Đã kiểm tra cảnh {index}/{len(plan.shots)}')
 
-    scene = SceneSpec(title=plan.title, prompt=draft.prompt, duration=plan.duration, fps=plan.fps,
+    scene = SceneSpec(title=plan.title, project_name=plan.project_name, prompt=draft.prompt, duration=plan.duration, fps=plan.fps,
         width=plan.width, height=plan.height, samples=draft.samples, shots=shots,
         font=plan.font, music=plan.music, music_style=plan.music_style, music_cues=plan.music_cues,
         cache_reusable_assets=draft.cache_reusable_assets, warnings=(plan.warnings + warnings)[:30],
@@ -1063,7 +1070,7 @@ def plan_direct_project(pid, draft, root, auto_render=False, render_mode="video"
     with LOCK:
         latest = draft.model_copy(deep=True)
         latest.scene = scene
-        latest.title, latest.duration = plan.title, plan.duration
+        latest.title, latest.duration = plan.project_name, plan.duration
         latest.fps, latest.width, latest.height = plan.fps, plan.width, plan.height
         if draft.voice_mode == 'auto':
             latest.narration = '\n'.join(cue.text for shot in shots for cue in shot.narration)

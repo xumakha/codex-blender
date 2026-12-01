@@ -10,6 +10,8 @@ Render ưu tiên GPU cho cả Cycles và khử nhiễu. Khi GPU hỗ trợ, dùn
 
 Nhạc/âm lượng, lựa chọn voice, tỷ lệ khung hình, độ phân giải, FPS, samples và các lựa chọn tạo asset được tự lưu khi người dùng thay đổi. Mặc định video nằm trong `studio-data/preferences.json`, độc lập với từng dự án; kết quả AI và việc mở dự án cũ không ghi đè mặc định này. Trình duyệt giữ các thay đổi chưa đồng bộ để khôi phục nếu đóng trang ngay hoặc máy chủ cũ đang bận; lần kết nối máy chủ mới tiếp theo sẽ đồng bộ. Dự án mới dùng các lựa chọn đã lưu.
 
+Tên dự án tự lấy chủ đề ngắn từ kịch bản, viết HOA, tách biệt với tiêu đề đầy đủ trong video. Ví dụ dự án **CẦU TREO** xuất file **cau-treo.mp4**: bỏ dấu tiếng Việt, viết thường, nối các từ bằng dấu gạch ngang. Cả nút tải ở Studio và lịch sử render dùng tên này. Thư mục job giữ thêm đường dẫn `video.mp4` để tiếp tục render và tương thích với dự án cũ; thay tên dự án không làm mất checkpoint hoặc khung hình đã render. JSON local có thể khai báo `scene.project_name` riêng, giữ tiêu đề đầy đủ trong `scene.title`.
+
 ### Tạo asset từ ảnh
 
 Tab **Tạo asset từ ảnh** nhận 1–4 ảnh PNG/JPG của cùng một đối tượng, tên asset, mô tả bổ sung và phong cách. Codex phân tích ảnh thật; Blender dựng mô hình bằng hình học 3D, render preview rồi xuất GLB tĩnh có vật liệu vào thư viện. Có thể tải GLB/file Blender hoặc bấm **Dùng trong dự án** để ưu tiên mô hình trong video hiện tại.

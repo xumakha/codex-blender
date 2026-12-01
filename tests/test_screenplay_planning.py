@@ -123,6 +123,20 @@ class ScreenplayPlanningTests(unittest.TestCase):
         self.assertEqual(self.run_plan(lambda *args:self.fail('Completed script was regenerated')),first)
         self.assertEqual(self.calls,[])
 
+    def test_topic_name_survives_outline_compilation_and_cached_resume(self):
+        self.outline.update(title='How water travels through the world',
+                            project_name='VÒNG TUẦN HOÀN NƯỚC')
+        def respond(stage, task):
+            return self.outline if stage=='screenplay-outline' else {
+                'scenes': [self.row(slot['id']) for slot in task['scenes']]}
+        plan = self.run_plan(respond)
+        self.assertEqual(plan.title, 'How water travels through the world')
+        self.assertEqual(plan.project_name, 'VÒNG TUẦN HOÀN NƯỚC')
+        self.calls.clear()
+        resumed = self.run_plan(lambda *args: self.fail('Naming regenerated completed scenes'))
+        self.assertEqual(resumed, plan)
+        self.assertEqual(self.calls, [])
+
     def test_bad_scene_exhaustion_keeps_good_scene_for_explicit_resume(self):
         self.draft.auto_repair=False
         def respond(stage,task):

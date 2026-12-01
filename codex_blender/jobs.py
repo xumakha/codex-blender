@@ -14,6 +14,8 @@ from .config import ROOT, ASSETS, OUTPUTS, blender_command, validate_assets, ass
 from .models import SceneSpec
 from .render_timing import remaining_seconds
 from .render_artifacts import complete_blend, complete_png
+from .export_naming import job_project_name, video_filename
+from .project_naming import topic_name
 
 LOCK = threading.RLock()
 
@@ -51,6 +53,11 @@ def status(job_id):
     data = json.loads((path / "status.json").read_text(encoding="utf-8"))
     data["frames_rendered"] = len(list((path / "frames").glob("frame_*.png")))
     data["artifacts"] = {name: str(path / name) for name in ("scene.json", "scene.blend", "preview.png", "video.mp4", "render.log", "exported-assets.json") if (path / name).exists()}
+    data['project_name'] = job_project_name(job_id, data)
+    data['video_filename'] = video_filename(data['project_name'])
+    named_video = path / data['video_filename']
+    if named_video.is_file() and named_video.resolve().parent == path.resolve():
+        data['artifacts'][data['video_filename']] = str(named_video)
     if data['state'] == 'completed':
         video = path / 'video.mp4'
         try:
@@ -100,7 +107,7 @@ def control(job_id, action):
         return status(job_id)
 
 
-def submit(spec: SceneSpec, mode="preview", asset_root=None):
+def submit(spec: SceneSpec, mode="preview", asset_root=None, *, project_name=None, project_id=None):
     if mode not in {"preview", "video"}:
         raise ValueError("Mode must be preview or video")
     asset_root = asset_root or assets_dir()
@@ -115,8 +122,11 @@ def submit(spec: SceneSpec, mode="preview", asset_root=None):
     path = OUTPUTS / job_id
     path.mkdir(parents=True)
     write_json(path / "scene.json", spec.model_dump(mode="json"))
-    data = {"id": job_id, "state": "queued", "mode": mode, "title": spec.title, "assets_directory": str(asset_root),
+    data = {"id": job_id, "state": "queued", "mode": mode, "title": spec.title,
+            "project_name": project_name or getattr(spec, 'project_name', None) or topic_name(spec.title), "assets_directory": str(asset_root),
             "created": datetime.now(timezone.utc).isoformat(), "frames_total": max(1, round(spec.duration * spec.fps)) if mode == "video" else 1}
+    if project_id:
+        data['project_id'] = project_id
     write_json(path / "status.json", data)
     launch_worker(path, data)
     return {**data, "output_directory": str(path), "next": "Poll video_job_status with this id"}

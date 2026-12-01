@@ -19,6 +19,7 @@ from .planning import signature, object_names, prompt_contract
 from .config import ROOT, DATA, OUTPUTS, assets_dir, asset_path, validate_assets, blender_command, ModelAssetError
 from .jobs import write_json, submit, status, job_path, retry, control
 from .library import catalog
+from .project_naming import topic_name
 from .process_control import checkpoint, ProcessPaused, ProjectDeleted, stop_project_processes
 from .progress import update as progress
 
@@ -125,6 +126,9 @@ def save_project(pid, **values):
 
 def create_project(draft=None):
     draft = draft or Draft()
+    if draft.scene and draft.title == draft.scene.title:
+        draft.title = topic_name(draft.scene.title, draft.scene.project_name)
+        draft.scene.project_name = draft.title
     if draft.scene and draft.scene.prompt == draft.prompt:
         draft.source_signature = signature(draft)
     pid = uuid.uuid4().hex
@@ -321,6 +325,8 @@ def scene_for_render(draft):
         raise ValueError("Hãy tạo cảnh bằng AI hoặc nạp cảnh mẫu trước")
     from .sounddesign import voice_and_music
     scene = voice_and_music(draft.scene.model_copy(deep=True), draft.music, draft.music_volume)
+    scene.project_name = (topic_name(scene.title, scene.project_name) if draft.title == 'Video mới'
+                          else topic_name(draft.title))
     scene.cache_reusable_assets = draft.cache_reusable_assets and bool(draft.prompt.strip())
     scene.use_timed_voice = draft.voice_mode == 'auto'
     scene.audio_mode='full'
@@ -351,7 +357,7 @@ def scene_for_render(draft):
         for bone in rig.bones:
             for key in bone.keyframes:
                 key.time = round(key.time * factor, 5)
-    scene.title, scene.duration, scene.fps = draft.title, target_duration, draft.fps
+    scene.duration, scene.fps = target_duration, draft.fps
     scene.width, scene.height, scene.samples = draft.width, draft.height, draft.samples
     scene.voice_audio = draft.voice_file if draft.voice_mode == "upload" else None
     scene.audio, scene.music, scene.music_volume = None, draft.music or scene.music, draft.music_volume
@@ -390,7 +396,7 @@ def render_project(pid, mode):
             save_project(pid, state="preparing_audio", error=None)
             POOL.submit(prepare_and_render, pid, draft, scene, root, mode)
         else:
-            job = submit(scene, mode, root)
+            job = submit(scene, mode, root, project_name=scene.project_name, project_id=pid)
             save_project(pid, current_job=job["id"], jobs=project["jobs"]+[job["id"]], state="ready", error=None)
     return read_project(pid)
 
@@ -425,7 +431,7 @@ def prepare_and_render(pid, draft, scene, root, mode):
         from .sounddesign import prepare_sound
         prepare_sound(scene, root)
         checkpoint(pid)
-        job = submit(scene, mode, root)
+        job = submit(scene, mode, root, project_name=scene.project_name or draft.title, project_id=pid)
         progress(pid,'audio',1,1)
         latest = read_project(pid)
         latest_draft = Draft.model_validate(latest['draft'])

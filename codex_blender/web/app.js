@@ -234,7 +234,7 @@ function updateProjectStatus(){
   if(hasVideo)mediaSource($('preview-video'),jobURL(job.id,'video.mp4'));
   else if(hasPreview)mediaSource($('preview-image'),jobURL(job.id,'preview.png'));
   $('result-actions').hidden=job?.state!=='completed'||p.scene_current===false;$('download-video').hidden=!hasVideo;
-  if(job){$('download-video').href=jobURL(job.id,'video.mp4')+'?download=1';$('download-video').download='video.mp4';$('download-blend').href=jobURL(job.id,'scene.blend')+'?download=1';}
+  if(job){$('download-video').href=jobURL(job.id,'video.mp4')+'?download=1';$('download-video').download=job.video_filename||'video.mp4';$('download-blend').href=jobURL(job.id,'scene.blend')+'?download=1';}
   $('export-asset').disabled=isBusy;renderReferences();
 }
 async function poll(){
@@ -290,7 +290,7 @@ async function loadHistory(){
   const labels={error:'Đã dừng',failed:'Đã dừng',paused:'Tạm dừng',ready:'Đã lưu',completed:'Hoàn tất',planning:'Đang tạo',preparing_audio:'Đang tạo âm thanh',exporting:'Đang xuất'};
   $('process-grid').innerHTML=processes.map(p=>`<article class="settings-card"><h3>${esc(p.title)}</h3><p>${p.kind==='asset-generation'?'Asset':'Video'} · ${esc(labels[p.state]||p.state)} · ${esc(new Date(p.updated).toLocaleString('vi-VN'))}</p><p>${p.items_total?`Đã lưu ${p.items_completed}/${p.items_total} asset`:p.frames_total?`Đã render ${p.frames_rendered}/${p.frames_total} khung hình`:esc(p.stage)}</p>${p.error?`<p class="error-box">${esc(p.error)}</p>`:''}<div class="result-actions">${p.can_resume?`<button class="button primary small" data-resume-process="${p.id}">Tiếp tục</button>`:''}<button class="text-button" data-open-process="${p.id}" data-process-kind="${p.kind}">Mở tác vụ</button></div></article>`).join('')||'<p>Chưa có tiến trình đã lưu.</p>';
   const jobs=await api('/api/jobs');
-  $('history-grid').innerHTML=jobs.map(j=>`<article class="asset-card"><div class="asset-visual">${j.artifacts['preview.png']?`<img src="${jobURL(j.id,'preview.png')}" alt="${esc(j.title)}" loading="lazy">`:icon('cube')}<span class="asset-badge">${esc(j.state==='completed'?'HOÀN TẤT':j.state==='failed'?'THẤT BẠI':'ĐANG XỬ LÝ')}</span></div><div class="asset-details"><h3>${esc(j.title)}</h3><p>${j.mode==='video'?'Video':'Preview'} · ${esc(new Date(j.created).toLocaleString('vi-VN'))}</p><div class="asset-footer"><button class="text-button" data-import-job="${j.id}">Mở như dự án</button>${j.artifacts['video.mp4']?`<a class="text-button" href="${jobURL(j.id,'video.mp4')}?download=1">Tải MP4</a>`:''}</div></div></article>`).join('')||'<div class="empty-state">Chưa có bản render. Bắt đầu với một cảnh mẫu trong Studio.</div>';
+  $('history-grid').innerHTML=jobs.map(j=>`<article class="asset-card"><div class="asset-visual">${j.artifacts['preview.png']?`<img src="${jobURL(j.id,'preview.png')}" alt="${esc(j.title)}" loading="lazy">`:icon('cube')}<span class="asset-badge">${esc(j.state==='completed'?'HOÀN TẤT':j.state==='failed'?'THẤT BẠI':'ĐANG XỬ LÝ')}</span></div><div class="asset-details"><h3>${esc(j.title)}</h3><p>${j.mode==='video'?'Video':'Preview'} · ${esc(new Date(j.created).toLocaleString('vi-VN'))}</p><div class="asset-footer"><button class="text-button" data-import-job="${j.id}">Mở như dự án</button>${j.artifacts['video.mp4']?`<a class="text-button" href="${jobURL(j.id,'video.mp4')}?download=1" download="${esc(j.video_filename||'video.mp4')}">Tải MP4</a>`:''}</div></div></article>`).join('')||'<div class="empty-state">Chưa có bản render. Bắt đầu với một cảnh mẫu trong Studio.</div>';
 }
 async function openExport(){
   const job=S.project.job;if(!job||job.state!=='completed')return;
@@ -439,6 +439,21 @@ $('confirm-export').onclick=safe(async()=>{
   if(!names.length)throw new Error('Chọn ít nhất một đối tượng');
   await api(`/api/projects/${S.project.id}/export`,{method:'POST',body:{job_id:S.project.current_job,name:$('asset-name').value,names,description:$('asset-description').value,tags:$('asset-tags').value.split(',').map(t=>t.trim()).filter(Boolean)}});
   $('export-dialog').close();S.project=await api(`/api/projects/${S.project.id}`);updateProjectStatus();
+});
+// A running older server may still return video.mp4 in Content-Disposition.
+// Honor the saved filename in the browser until that server can safely update.
+document.addEventListener('click',event=>{
+  const link=event.target.closest('a[download]');
+  if(!link||S.capabilities?.includes('named_video_downloads')||!link.download.endsWith('.mp4')||link.download==='video.mp4')return;
+  if(!new URL(link.href).pathname.endsWith('/video.mp4'))return;
+  event.preventDefault();
+  safe(async()=>{
+    const response=await fetch(link.href);
+    if(!response.ok)throw new Error('Không tải được video. Hãy thử lại.');
+    const url=URL.createObjectURL(await response.blob()),download=document.createElement('a');
+    download.href=url;download.download=link.download;download.click();
+    setTimeout(()=>URL.revokeObjectURL(url),10000);
+  })();
 });
 document.addEventListener('click',safe(async event=>{
   const el=event.target.closest('[data-page],[data-go],[data-tab],[data-project],[data-delete-project],[data-template],[data-voice],[data-remove-ref],[data-kind],[data-use-ref],[data-import-job]');if(!el)return;

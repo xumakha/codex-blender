@@ -64,6 +64,19 @@ class LocalVideoTests(unittest.TestCase):
         self.assertEqual(result['state'], 'error')
         self.assertIn('JSON', result['error'])
 
+    def test_explicit_topic_names_local_project_without_changing_video_title(self):
+        title = 'Chúc mừng, bạn đã phát minh ra cầu treo!'
+        self.draft.prompt = document(title=title, project_name='CẦU TREO')
+        project = studio.create_project(self.draft)
+        with patch('codex_blender.director.call_planner', side_effect=AssertionError('AI called')):
+            studio.plan_scene(project['id'], self.draft, self.assets)
+            result = studio.read_project(project['id'])
+            self.assertEqual(result['state'], 'ready', result.get('error'))
+            self.assertEqual(result['draft']['title'], 'CẦU TREO')
+            self.assertEqual(result['draft']['scene']['title'], title)
+            self.assertEqual(result['draft']['scene']['project_name'], 'CẦU TREO')
+            self.assertEqual(result['local_validation']['codex_calls'], 0)
+
     def test_generated_program_rejected_before_schema_interpreter(self):
         text = document(objects=[{'name': 'x', 'kind': 'mesh', 'mesh': {'program': 'import os'}}])
         with patch('codex_blender.mesh_program.build_mesh', side_effect=AssertionError('interpreted')):
