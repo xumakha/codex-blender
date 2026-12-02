@@ -49,9 +49,15 @@ def job_path(job_id):
 
 
 def status(job_id):
+    return _status(job_id, refresh=True)
+
+
+def _status(job_id, *, refresh):
     path = job_path(job_id)
     data = json.loads((path / "status.json").read_text(encoding="utf-8"))
-    data["frames_rendered"] = len(list((path / "frames").glob("frame_*.png")))
+    saved_lifecycle = tuple(data.get(key) for key in ('state','pid','process_created'))
+    data["frames_rendered"] = (int(complete_png(path / 'preview.png')) if data.get('mode') == 'preview'
+                               else len(list((path / "frames").glob("frame_*.png"))))
     data["artifacts"] = {name: str(path / name) for name in ("scene.json", "scene.blend", "unity-scene.json", "unity-scenes.json", "preview.png", "video.mp4", "render.log", "exported-assets.json") if (path / name).exists()}
     data['project_name'] = job_project_name(job_id, data)
     data['video_filename'] = video_filename(data['project_name'])
@@ -74,9 +80,18 @@ def status(job_id):
         try:
             process = psutil.Process(data["pid"])
             alive = abs(process.create_time() - data["process_created"]) < 1 and process.is_running()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.NoSuchProcess:
             alive = False
+        except psutil.AccessDenied:
+            # Lack of permission is not evidence that the worker has exited.
+            alive = True
         if not alive:
+            if refresh:
+                # The worker can publish completion and exit after our initial
+                # read. Reconcile its final atomic write before declaring failure.
+                latest = json.loads((path / 'status.json').read_text(encoding='utf-8'))
+                if tuple(latest.get(key) for key in ('state','pid','process_created')) != saved_lifecycle:
+                    return _status(job_id, refresh=False)
             data["state"] = "failed"
             data["error"] = f"Render đã bị ngắt ở {data['frames_rendered']}/{data['frames_total']} khung hình. Bấm Tiếp tục render để dựng các khung còn thiếu; xem render.log để kiểm tra chi tiết."
     if data["state"] in {"queued", "rendering", "encoding"} and (path / ".pause-requested").exists():

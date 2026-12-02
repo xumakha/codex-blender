@@ -28,6 +28,10 @@ class ModelLoadError(RuntimeError):
 class CaptionTimingError(RuntimeError):
     """Recognition did not provide trustworthy timings for the requested words."""
 
+    def __init__(self, message, words=None):
+        super().__init__(message)
+        self.words = words or []
+
 
 def normalized_word(value):
     return re.sub(r'\W', '', unicodedata.normalize('NFC', value)).casefold()
@@ -139,13 +143,49 @@ def align_with_padding(model, samples, text, language):
     return words
 
 
-def align_words(audio, text):
-    # Pass decoded samples directly: no system ffmpeg installation or audio upload is needed.
+def audio_samples(audio):
+    """Decode locally; missing or unreadable voice must still stop the export."""
     import numpy as np
     decoded = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-i', str(audio),
         '-vn', '-ac', '1', '-ar', '16000', '-f', 'f32le', '-'],
         capture_output=True, check=True, timeout=120)
     samples = np.frombuffer(decoded.stdout, dtype=np.float32).copy()
+    if not len(samples) or not np.isfinite(samples).all():
+        raise ValueError('File voice không có mẫu âm thanh hợp lệ')
+    return samples
+
+
+def estimated_words(audio, text, anchors):
+    """Interpolate within the audible clip, keeping valid measured word anchors."""
+    import numpy as np
+    samples = audio_samples(audio)
+    duration, frame = len(samples) / 16000, 160
+    count = len(samples) // frame
+    start, end = 0, duration
+    if count:
+        rms = np.sqrt(np.mean(samples[:count * frame].reshape(count, frame)**2, axis=1))
+        active = np.flatnonzero(rms > max(.00003, float(rms.max()) * .01))
+        if len(active):
+            start = max(0, (int(active[0]) - 2) / 100)
+            end = min(duration, (int(active[-1]) + 5) / 100)
+    anchors = [word for word in anchors if math.isfinite(word['start']) and math.isfinite(word['end'])
+               and 0 <= word['start'] < word['end'] <= duration]
+    if anchors:
+        start = min(start, min(word['start'] for word in anchors))
+        end = max(end, max(word['end'] for word in anchors))
+    events = word_events(text, start, end,
+                         [{**word, 'start': word['start'] - start, 'end': word['end'] - start}
+                          for word in anchors])
+    # Adjacent measured anchors can leave no room for an unaligned word. Keep
+    # the complete script visible and label this clip's replacement estimates.
+    if len(events) != len(text.split()):
+        return word_events(text, start, end)
+    return events
+
+
+def align_words(audio, text):
+    # Pass decoded samples directly: no system ffmpeg installation or audio upload is needed.
+    samples = audio_samples(audio)
     model = get_model()
     if re.search('[ĂăÂâĐđÊêÔôƠơƯư\u1ea0-\u1ef9]', text):
         language = 'vi'
@@ -172,7 +212,11 @@ def align_words(audio, text):
         try:
             return recover_collapsed_words(words, model.transcribe(samples, language=language, verbose=None), text)
         except CaptionTimingError:
-            return align_with_padding(model, samples, text, language)
+            try:
+                return align_with_padding(model, samples, text, language)
+            except CaptionTimingError as exc:
+                # Preserve positive forced-alignment spans even when another word collapsed.
+                raise CaptionTimingError(str(exc), words=words) from exc
     return words
 
 
@@ -190,20 +234,30 @@ def ensure_words(audio, text):
     with LOCK:
         try:
             saved = json.loads(cache.read_text(encoding='utf-8'))
-            if saved.get('key') == key and complete_timings(text, saved['words']):
-                return saved['words']
+            if saved.get('key') == key:
+                if complete_timings(text, saved['words']):
+                    return saved['words']
+                if saved.get('estimated') and saved['words']:
+                    events = word_events(text, 0, max(word['end'] for word in saved['words']), saved['words'])
+                    if len(events) == len(text.split()):
+                        print(f'Caption timing estimated (cached): {audio.name}', flush=True)
+                        return events
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         print(f'Aligning caption words to audio: {audio.name}', flush=True)
+        reason = None
         try:
-            words = align_words(audio, text)
+            aligned = align_words(audio, text)
+            if not complete_timings(text, aligned):
+                raise CaptionTimingError('Mốc căn từ chưa đầy đủ', words=aligned)
+            words = aligned
         except Exception as exc:
-            logging.getLogger(__name__).exception('Caption alignment failed for %s', audio.name)
-            message = f'Chưa căn được phụ đề theo voice ({audio.name}). '
-            if isinstance(exc, ModelLoadError):
-                message += 'Không nạp được model căn từ; kiểm tra cài đặt và Internet khi tải model lần đầu. '
-            else:
-                message += 'Kiểm tra nội dung phụ đề đúng lời đọc; xem nguyên nhân chi tiết trong render.log. '
-            raise RuntimeError(message + 'Sau đó bấm Tiếp tục render.') from exc
-        write_json(cache, {'version': 1, 'key': key, 'model': MODEL_NAME, 'words': words})
+            logging.getLogger(__name__).warning('Caption alignment unavailable for %s; estimating missing timings',
+                                               audio.name, exc_info=True)
+            reason = f'{type(exc).__name__}: {exc}'
+            words = estimated_words(audio, text, words or getattr(exc, 'words', []))
+            print(f'Phụ đề: dùng mốc ước tính cho phần chưa căn được ({audio.name}); tiếp tục xuất video.', flush=True)
+        write_json(cache, {'version': 2, 'key': key, 'model': MODEL_NAME,
+                           'estimated': any(word.get('timing') == 'estimated' for word in words),
+                           'reason': reason, 'words': words})
         return words

@@ -67,6 +67,15 @@ def model_at_capacity(message):
                 or 'model_overloaded' in text or 'overloaded_error' in text)
 
 
+def transient_rate_limit(message):
+    """An unqualified HTTP 429 may be temporary; explicit quota exhaustion is not."""
+    text = message.casefold()
+    if any(value in text for value in ('usage limit', 'insufficient_quota', 'quota_exceeded',
+                                       'exceeded your current quota', 'out of credits')):
+        return False
+    return 'too many requests' in text or bool(re.search(r'(?:status[:=]?\s*|http\s+)429\b', text))
+
+
 def _text(value):
     return ''.join(c for c in unicodedata.normalize('NFKD', str(value).casefold().replace('đ', 'd'))
                    if not unicodedata.combining(c))

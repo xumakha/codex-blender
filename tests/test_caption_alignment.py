@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -225,24 +226,75 @@ class CaptionAlignmentTests(unittest.TestCase):
             alignment.ensure_words(self.audio, 'Xin chào!')
         run.assert_called_once()
 
-    def test_alignment_failure_reports_action_and_never_caches_estimated_words(self):
+    def make_voice(self):
+        import numpy as np
+        samples = np.zeros(32000, dtype=np.int16)
+        samples[3200:25600] = (3000 * np.sin(np.arange(22400) * .12)).astype(np.int16)
+        with wave.open(str(self.audio), 'wb') as stream:
+            stream.setnchannels(1)
+            stream.setsampwidth(2)
+            stream.setframerate(16000)
+            stream.writeframes(samples.tobytes())
+
+    def test_alignment_failure_caches_honest_estimates_and_keeps_measured_provider_anchors(self):
+        self.make_voice()
+        provider = [self.words[0]]
+        captions.save_words(self.audio, provider)
+        source = self.audio.read_bytes()
         with patch.object(alignment, 'align_words', side_effect=RuntimeError('internal detail')), \
-             self.assertLogs(alignment.__name__, level='ERROR') as logs:
-            with self.assertRaisesRegex(RuntimeError, 'Kiểm tra nội dung') as error:
-                alignment.ensure_words(self.audio, 'Xin chào!')
-        self.assertNotIn('internal detail', str(error.exception))
-        self.assertNotIn('Internet', str(error.exception))
-        self.assertIn(self.audio.name, str(error.exception))
+             self.assertLogs(alignment.__name__, level='WARNING') as logs:
+            words = alignment.ensure_words(self.audio, 'Xin chào!')
+        self.assertEqual(words[0], self.words[0])
+        self.assertEqual(words[1]['timing'], 'estimated')
+        self.assertLessEqual(words[1]['end'], 1.65)
+        self.assertFalse(alignment.complete_timings('Xin chào!', words))
         self.assertIn('internal detail', '\n'.join(logs.output))
         self.assertIn('Traceback', '\n'.join(logs.output))
-        self.assertEqual(list(self.root.glob('*.alignment-*.json')), [])
+        cache, = self.root.glob('*.alignment-*.json')
+        saved = json.loads(cache.read_text(encoding='utf-8'))
+        self.assertTrue(saved['estimated'])
+        self.assertIn('internal detail', saved['reason'])
+        with patch.object(alignment, 'align_words') as retry:
+            self.assertEqual(alignment.ensure_words(self.audio, 'Xin chào!'), words)
+        retry.assert_not_called()
+        self.assertEqual(captions.load_words(self.audio), provider)
+        self.assertEqual(self.audio.read_bytes(), source)
 
-    def test_model_availability_failure_reports_model_download_guidance(self):
+    def test_model_availability_failure_uses_estimates_without_stopping_render(self):
+        self.make_voice()
         with patch.object(alignment, 'align_words', side_effect=alignment.ModelLoadError('model missing')), \
-             self.assertLogs(alignment.__name__, level='ERROR'):
-            with self.assertRaisesRegex(RuntimeError, 'model căn từ.*Internet'):
+             self.assertLogs(alignment.__name__, level='WARNING'):
+            words = alignment.ensure_words(self.audio, 'Xin chào!')
+        self.assertEqual([word['text'] for word in words], ['Xin', 'chào!'])
+        self.assertEqual({word['timing'] for word in words}, {'estimated'})
+        self.assertGreaterEqual(words[0]['start'], .17)
+        self.assertLessEqual(words[-1]['end'], 1.65)
+
+    def test_failed_acoustic_retry_keeps_valid_spans_and_estimates_collapsed_word(self):
+        self.make_voice()
+        text, aligned, _ = self.collapsed_fixture()
+        with patch.object(alignment, 'align_words', side_effect=alignment.CaptionTimingError('collapsed', aligned)), \
+             self.assertLogs(alignment.__name__, level='WARNING'):
+            words = alignment.ensure_words(self.audio, text)
+        self.assertEqual(len(words), len(text.split()))
+        self.assertEqual(words[1]['timing'], 'estimated')
+        self.assertEqual(words[:1] + words[2:], aligned[:1] + aligned[2:])
+
+    def test_unreadable_voice_still_fails_without_creating_fake_caption_cache(self):
+        with patch.object(alignment, 'align_words', side_effect=RuntimeError('cannot decode')), \
+             self.assertLogs(alignment.__name__, level='WARNING'):
+            with self.assertRaises(subprocess.CalledProcessError):
                 alignment.ensure_words(self.audio, 'Xin chào!')
         self.assertEqual(list(self.root.glob('*.alignment-*.json')), [])
+
+    def test_adjacent_anchors_never_omit_an_unaligned_script_word(self):
+        self.make_voice()
+        anchors = [{'text': 'Xin', 'start': .2, 'end': .5},
+                   {'text': 'bạn!', 'start': .5, 'end': 1.1}]
+        words = alignment.estimated_words(self.audio, 'Xin chào bạn!', anchors)
+        self.assertEqual([word['text'] for word in words], ['Xin', 'chào', 'bạn!'])
+        self.assertEqual({word['timing'] for word in words}, {'estimated'})
+        self.assertTrue(all(0 <= word['start'] < word['end'] <= 2 for word in words))
 
     def test_partial_text_mismatch_keeps_measured_anchors(self):
         words = [{'text': 'Xin', 'start': .2, 'end': .4},
@@ -313,6 +365,22 @@ class CaptionAlignmentTests(unittest.TestCase):
         self.assertEqual([word['text'] for word in result['words']], ['XIN', 'CHÀO!', 'XIN', 'CHÀO!'])
         self.assertEqual([word['start'] for word in result['words']], [1.2, 1.7, 4.2, 4.7])
         self.assertIn('latency=1', run.call_args.args[0][run.call_args.args[0].index('-filter_complex')+1])
+
+    def test_estimated_cue_timings_keep_voice_offsets_without_realigning_entire_video(self):
+        words = [{**word, 'timing': 'estimated'} for word in self.words]
+        spec = {'duration': 6, 'fps': 30, 'width': 540, 'height': 960,
+                'subtitles': 'Xin chào! Xin chào!', 'shots': [
+                    {'narration': [{'text': 'Xin chào!', 'audio': 'voice.wav', 'start': 1, 'end': 3}]},
+                    {'narration': [{'text': 'Xin chào!', 'audio': 'voice.wav', 'start': 4, 'end': 6}]}]}
+        with patch.object(alignment, 'ensure_words', return_value=words) as align, \
+             patch.object(audio.subprocess, 'run'), \
+             patch.object(audio.imageio_ffmpeg, 'get_ffmpeg_exe', return_value='ffmpeg'):
+            audio.encode_video(self.root, spec, self.root)
+        self.assertEqual(align.call_count, 2)
+        result = json.loads((self.root / 'caption-timing.json').read_text())
+        self.assertTrue(result['estimated'])
+        self.assertEqual([word['start'] for word in result['words']], [1.2, 1.7, 4.2, 4.7])
+        self.assertFalse((self.root / 'caption-voice.wav').exists())
 
 
 if __name__ == '__main__':

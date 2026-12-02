@@ -62,6 +62,10 @@ never use it to discard required physical geometry. Explain the rule in the user
 Repair only the reported defect. Preserve working model paths, transforms, pivots and rigs.
 Incomplete assemblies may retain objects, rigs and required_links together with a missing brief.
 Do not empty a valid partial assembly just to describe an absent component.
+When completing missing articulation, you may ADD bones and bindings while keeping existing
+bone names, parents, head/tail pivots, rotations and bindings. You may split asset_nodes into
+independently moving objects from the SAME source asset, preserving all original mesh nodes,
+materials and rest placement. Do not replace a valid rig or remove existing geometry.
 Every requirement must remain a self-contained hierarchy. NEVER parent an object to a name
 in another requirement or copy a fake pivot to simulate that connection. For a semantic issue
 requiring attachment across requirements, use transfers: source_token, destination_token,
@@ -102,9 +106,63 @@ def _summary(row):
                  for rig in row.get('rigs', []) if isinstance(rig, dict)]}
 
 
+def _catalog_completion(old, fixed, models):
+    """An unfinished rig may reuse an exact, already prepared library recipe."""
+    if not isinstance(old, dict) or not old.get('missing') or not old.get('objects'):
+        return ''
+    try:
+        old_objects = [Object.model_validate(raw) for raw in old['objects']]
+        old_rigs = [Rig.model_validate(raw) for raw in old.get('rigs', [])]
+        validate_objects(old_objects, Camera(), 1)
+        validate_rigs(old_rigs, old_objects, 1)
+        existing = {obj.name: obj.model_dump(mode='json') for obj in old_objects}
+        roots = {rig.root for rig in old_rigs}
+    except (ValueError, TypeError, KeyError):
+        return ''
+    sources = {obj['asset'] for obj in existing.values() if obj['kind'] == 'model'}
+    if not sources or not sources <= {obj['asset'] for obj in fixed['objects'] if obj['kind'] == 'model'}:
+        return ''
+    if not roots <= {rig['root'] for rig in fixed['rigs']}:
+        return ''
+    def canonical(obj):
+        value = Object.model_validate(obj).model_dump(mode='json')
+        # Imported models retain GLB materials; recolor is their explicit
+        # override. The primitive color field has no effect on model/empty.
+        if value['kind'] in ('model', 'empty'):
+            value.pop('color', None)
+        return value
+    objects = {obj['name']: canonical(obj) for obj in fixed['objects']}
+    if any(name not in objects or any(existing[name].get(key) != objects[name].get(key)
+           for key in ('kind', 'parent', 'location', 'rotation', 'scale')) for name in roots):
+        return ''
+    links = old.get('required_links', [])
+    if not isinstance(links, list) or any(not isinstance(link, dict)
+            or not isinstance(link.get('child'), str) or not isinstance(link.get('parent'), str)
+            or link.get('child') not in objects or link.get('parent') not in objects
+            or objects[link['child']]['parent'] != link['parent'] for link in links):
+        return ''
+    rigs = {rig['name']: rig for rig in fixed['rigs']}
+    for model in models:
+        recipe = model.get('prepared_assembly')
+        if not recipe or not recipe.get('rigs'):
+            continue
+        try:
+            prepared_objects = {obj['name']: canonical(obj)
+                                for obj in recipe['objects']}
+            prepared_rigs = {rig['name']: Rig.model_validate(rig).model_dump(mode='json')
+                             for rig in recipe['rigs']}
+        except (ValueError, KeyError, TypeError):
+            continue
+        if objects == prepared_objects and rigs == prepared_rigs:
+            return model['path']
+    return ''
+
+
 def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False):
     """A data/count repair cannot discard an independently valid assembly or rig."""
     if not isinstance(old, dict):
+        return
+    if _catalog_completion(old, fixed, models):
         return
     try:
         objects = [Object.model_validate(obj) for obj in old.get('objects', [])]
@@ -122,8 +180,15 @@ def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False):
             previous = rig.model_dump(mode='json')
             current = new_rigs.get(rig.name)
             bones = {bone['name']: bone for bone in current['bones']} if current else {}
-            if not current or current['root'] != rig.root or any(
-                    bones.get(bone['name']) != bone for bone in previous['bones']):
+            def preserved(bone):
+                new = bones.get(bone['name'])
+                if not new:
+                    return False
+                if not old.get('missing'):
+                    return new == bone
+                return (all(new.get(key) == value for key, value in bone.items() if key != 'objects')
+                        and set(bone['objects']) <= set(new['objects']))
+            if not current or current['root'] != rig.root or not all(preserved(bone) for bone in previous['bones']):
                 raise ValueError('Giữ rig, xương và pivot đang hợp lệ; lỗi dữ liệu không được bỏ rig.')
     if semantic_issue:
         return
@@ -137,8 +202,13 @@ def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False):
     for obj in objects:
         previous = obj.model_dump(mode='json')
         replacement = current.get(obj.name)
-        if replacement is None or any(replacement.get(key) != value for key, value in previous.items()
-                                      if key != 'repeat'):
+        changed = {key for key, value in previous.items() if key != 'repeat'
+                   and (replacement is None or replacement.get(key) != value)}
+        if changed == {'asset_nodes'} and old.get('missing') and obj.kind == 'model':
+            from .inventory_geometry import preserves_node_partition
+            if preserves_node_partition(previous, fixed['objects'], root):
+                continue
+        if replacement is None or changed:
             raise ValueError('Giữ các component và pivot đã hợp lệ; chỉ bổ sung số lượng cần thiếu.')
 
 
@@ -308,16 +378,27 @@ class InventorySession:
                 if fix.requirement:
                     row = fix.requirement.model_dump(mode='json')
                     old = entry['value']
+                    reused_recipe = _catalog_completion(old, row, self.models) if isinstance(old, dict) else ''
+                    if reused_recipe:
+                        row['required_links'].extend(deepcopy(link) for link in old.get('required_links', [])
+                                                     if link not in row['required_links'])
                     # A repair is a delta: omitted components of a validated partial
                     # assembly stay local. Explicit conflicting edits still fail the
                     # preservation checks below; semantic repairs follow their own path.
                     if (isinstance(old, dict) and old.get('missing') and old.get('objects')
-                            and row['missing'] and not self._error(old)
-                            and not entry.get('issue')):
+                            and not self._error(old)
+                            and not entry.get('issue') and not reused_recipe):
                         for key in ('objects', 'rigs'):
                             names = {item['name'] for item in row[key]}
                             row[key].extend(deepcopy(item) for item in old.get(key, [])
                                             if item['name'] not in names)
+                        old_rigs = {rig['name']: rig for rig in old.get('rigs', [])}
+                        for rig in row['rigs']:
+                            previous = old_rigs.get(rig['name'])
+                            if previous and previous['root'] == rig['root']:
+                                names = {bone['name'] for bone in rig['bones']}
+                                rig['bones'].extend(deepcopy(bone) for bone in previous['bones']
+                                                    if bone['name'] not in names)
                         row['required_links'].extend(deepcopy(link) for link in old.get('required_links', [])
                                                      if link not in row['required_links'])
                     error = self._error(row)
@@ -329,6 +410,7 @@ class InventorySession:
                     if row['id'] in other_ids:
                         raise ValueError('ID trong bản sửa trùng với mục khác.')
                     old = entry['value']
+                    normalizations = []
                     if isinstance(old, dict):
                         original = ' '.join(self.draft.prompt.casefold().split())
                         old_id, label, source = old.get('id'), old.get('label'), old.get('source')
@@ -341,9 +423,18 @@ class InventorySession:
                                       and ' '.join(source.casefold().split()) in original}
                         if any(locked and row[key] != old.get(key) for key, locked in stable.items()):
                             raise ValueError('Giữ nguyên ID, tên và trích dẫn hợp lệ của mục đang có.')
+                        if old.get('missing') and not entry.get('issue') and not self._error(old) and not reused_recipe:
+                            from .inventory_geometry import restore_partition_placement
+                            normalizations = restore_partition_placement(old, row, self.root)
                         _preserve_assembly(old, row, self.models, self.root,
                                            semantic_issue=bool(entry.get('issue')))
                     entry['value'] = row
+                    if reused_recipe:
+                        self.state.setdefault('reused_recipes', []).append({
+                            'token': fix.token, 'asset': reused_recipe, 'previous': deepcopy(old)})
+                    if normalizations:
+                        self.state.setdefault('normalizations', []).append({
+                            'token': fix.token, 'changes': normalizations})
                     entry.pop('converted_to_constraint', None)
                 else:
                     original = entry['value'] if isinstance(entry['value'], dict) else {}
@@ -491,6 +582,20 @@ class InventorySession:
                 if not pending and self.batch_errors:
                     raise
         if pending:
+            # Expanded lookup is optional for an already valid partial assembly.
+            # A bad AI completion must not deadlock inventory: retain its exact
+            # missing brief and let the established asset generation stage fill it.
+            entries = {entry['token']: entry for entry in self.state['entries']}
+            if expanded and all(isinstance(entries[item['token']].get('value'), dict)
+                                and entries[item['token']]['value'].get('missing')
+                                and not entries[item['token']].get('issue')
+                                and not self._error(entries[item['token']]['value']) for item in pending):
+                self.state.setdefault('repair_fallbacks', []).append({
+                    'tokens': [item['token'] for item in pending],
+                    'errors': self.batch_errors[:], 'strategy': 'complete_missing_assets'})
+                self.state['searched_library'] = self.library_key
+                self.save()
+                return
             raise ValueError('Đã giữ các mục hợp lệ; kiểm kê còn lỗi: '+
                              '; '.join(self.batch_errors or [item['error'] for item in pending]))
 

@@ -116,6 +116,42 @@ class PlannerCallsTests(unittest.TestCase):
         self.assertLessEqual(worker.call_count,len(AVAILABLE))
         self.assertGreater(worker.call_count,1)
 
+    def test_http_429_retries_same_model_once_and_retains_request(self):
+        calls=0
+        def run(command,**kwargs):
+            nonlocal calls
+            calls+=1
+            if calls==1:
+                kwargs['stdout'].write('{"type":"error","message":"exceeded retry limit, last status: 429 Too Many Requests"}\n')
+                return subprocess.CompletedProcess(command,1)
+            return self.successful(command,**kwargs)
+        with patch.object(director.subprocess,'run',side_effect=run) as worker, \
+             patch.object(director.time,'sleep'):
+            self.assertEqual(self.call(attempts=1),self.design)
+        self.assertEqual(worker.call_count,2)
+        self.assertEqual(worker.call_args_list[0].kwargs['input'],worker.call_args_list[1].kwargs['input'])
+        for call in worker.call_args_list:
+            self.assertIn('model="gpt-6-luna"',call.args[0])
+
+    def test_persistent_http_429_stops_with_clear_error_after_single_retry(self):
+        def run(command,**kwargs):
+            kwargs['stdout'].write('exceeded retry limit, last status: 429 Too Many Requests\n')
+            return subprocess.CompletedProcess(command,1)
+        with patch.object(director.subprocess,'run',side_effect=run) as worker, \
+             patch.object(director.time,'sleep'):
+            with self.assertRaisesRegex(director.PlannerInterrupted,'HTTP 429'):
+                self.call(attempts=3)
+        self.assertEqual(worker.call_count,2)
+
+    def test_explicit_429_quota_exhaustion_is_not_retried(self):
+        def run(command,**kwargs):
+            kwargs['stdout'].write('HTTP 429 insufficient_quota: exceeded your current quota\n')
+            return subprocess.CompletedProcess(command,1)
+        with patch.object(director.subprocess,'run',side_effect=run) as worker:
+            with self.assertRaisesRegex(director.PlannerInterrupted,'quota'):
+                self.call()
+        worker.assert_called_once()
+
     def test_completed_checkpoint_is_reused_even_when_policy_catalog_changes(self):
         with patch.object(director.subprocess, 'run', side_effect=self.successful) as worker:
             first = self.call()

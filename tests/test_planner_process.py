@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-from codex_blender.planner_process import capacity_diagnostic, run_planner
+from codex_blender.planner_process import capacity_diagnostic, rate_limit_diagnostic, run_planner
 
 
 class PlannerProcessTests(unittest.TestCase):
@@ -18,6 +18,10 @@ class PlannerProcessTests(unittest.TestCase):
             'type':'agent_message','text':'Selected model is at capacity.'}})))
         self.assertFalse(capacity_diagnostic('Model usage limit reached'))
         self.assertFalse(capacity_diagnostic('Model rate limit reached'))
+        self.assertTrue(rate_limit_diagnostic('{"type":"error","message":"last status: 429 Too Many Requests"}'))
+        self.assertFalse(rate_limit_diagnostic('HTTP 429 insufficient_quota'))
+        self.assertFalse(rate_limit_diagnostic(json.dumps({'type':'item.completed','item':{
+            'type':'agent_message','text':'HTTP 429 Too Many Requests'}})))
 
     def test_live_capacity_warning_stops_backoff_instead_of_waiting(self):
         with tempfile.TemporaryDirectory() as tmp:

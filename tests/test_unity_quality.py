@@ -58,12 +58,48 @@ class UnityQualityTests(unittest.TestCase):
     def test_failed_review_blocks_export_when_automatic_repairs_disabled(self):
         self.draft.auto_repair=False
         def planner(pid,draft,root,schema,task,*args,**kwargs):
-            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],issues=['Feet hover above floor'])])
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],issues=['Required actor model is entirely absent'])])
         with patch('codex_blender.director.call_planner',side_effect=planner):
             with self.assertRaisesRegex(ValueError,'chưa đạt'):
                 quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
         self.assertFalse(list(self.root.rglob('approved.json')))
         self.assertTrue(list(self.root.rglob('review.json')))
+
+    def test_minor_contact_and_motion_warnings_do_not_trigger_repairs(self):
+        self.scene.warnings=[f'Existing note {i}' for i in range(30)]
+        def planner(pid,draft,root,schema,task,instructions,*args,**kwargs):
+            self.assertIs(schema,quality.UnityQualityReview)
+            self.assertIn('correct required objects are sufficient',instructions)
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],
+                issues=[],warnings=['Hand contact and stepping could be improved'])])
+        with patch('codex_blender.director.call_planner',side_effect=planner) as calls:
+            result=quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+        self.assertEqual(calls.call_count,2)
+        self.assertEqual(result.shots,self.scene.shots)
+        self.assertTrue(result.warnings)
+        self.assertEqual(len(result.warnings),30)
+        self.assertTrue(list(self.root.rglob('approved.json')))
+
+    def test_existing_strict_reviews_are_reclassified_once_without_rerender_or_geometry_changes(self):
+        key=quality.visual_key(self.scene,self.assets)
+        folder=self.root/'unity-quality'/key;folder.mkdir(parents=True)
+        previous=quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=i,
+            issues=['Feet hover and hand contact is imperfect']) for i in range(2)])
+        (folder/'review.json').write_text(previous.model_dump_json())
+        original_bytes=self.model.read_bytes()
+        def planner(pid,draft,root,schema,task,instructions,*args,**kwargs):
+            self.assertIn('existing_reviews',task)
+            self.assertEqual(kwargs['images'],[])
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=i,
+                warnings=['Minor foot and hand contact']) for i in range(2)])
+        with patch('codex_blender.director.call_planner',side_effect=planner) as calls:
+            result=quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+            quality.review_scene('project',self.draft,result,self.catalog,self.assets)
+        calls.assert_called_once()
+        self.assertEqual(self.model.read_bytes(),original_bytes)
+        self.assertEqual(result.shots,self.scene.shots)
+        self.assertTrue((folder/'review-strict.json').exists())
+        self.assertTrue((folder/'approved.json').exists())
 
     def test_repairs_failed_shot_only_rechecks_it_and_preserves_narration_and_motion(self):
         reviews=[]
@@ -71,6 +107,10 @@ class UnityQualityTests(unittest.TestCase):
             if schema is quality.UnityRepairs:
                 fixed=quality.UnityLayout.model_validate(task['failed_shots'][0]['previous'])
                 fixed.camera.location=(1,-6,3)
+                # A new preview may differ in pixels; unchanged accepted shots
+                # still keep their object-presence decision and need no AI call.
+                for file in (self.output/'review').glob('*.png'):
+                    Image.new('RGB',(18,32),'blue').save(file)
                 return quality.UnityRepairs(shots=[fixed])
             index=task['shot_index'];reviews.append(index)
             issues=['Offscreen actor'] if index==1 and reviews.count(1)==1 else []

@@ -594,7 +594,9 @@ def encode_video(path, spec, root, *, source_video=None, output=None):
         if spec.get("duck_music", True):
             # The sidechain must continue as silence after the last cue. Otherwise
             # FFmpeg ends the ducked music at the voice stream's EOF.
-            graph += [f"[v]apad,atrim=duration={duration},asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.003:ratio=12:attack=5:release=450:makeup=1[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]"]
+            # Blend half the original bed with the compressed bed: ducking alone
+            # can never remove more than half its amplitude (about 6 dB).
+            graph += [f"[v]apad,atrim=duration={duration},asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.02:ratio=4:attack=25:release=450:makeup=1:mix=0.5[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]"]
         else:
             graph += ["[v][m]amix=inputs=2:normalize=0,alimiter=limit=0.95:latency=1[a]"]
     elif voice:
@@ -618,14 +620,16 @@ def encode_video(path, spec, root, *, source_video=None, output=None):
             (cue['text'], cue['start'], cue['end'], cue.get('audio') if timed_voice else None) for cue in cues]
         timeline_words = None
         if spec.get('subtitles') and not spec.get('voice_audio') and timed_voice and cues:
-            from .caption_alignment import ensure_words, complete_timings
+            from .caption_alignment import ensure_words, complete_timings, normalized_word
             timeline_words = []
             for cue in cues:
                 timeline_words.extend({**word, 'start': cue['start'] + word['start'],
                                        'end': min(cue['end'], cue['start'] + word['end'])}
                                       for word in ensure_words(asset_path(cue['audio'], root), cue['text'])
                                       if cue['start'] + word['start'] < cue['end'])
-            if not complete_timings(spec['subtitles'], timeline_words):
+            same_script = ([normalized_word(token) for token in spec['subtitles'].split()]
+                           == [normalized_word(token) for cue in cues for token in cue['text'].split()])
+            if not same_script and not complete_timings(spec['subtitles'], timeline_words):
                 # Align custom whole-video text against the voice stem, excluding music/effects.
                 stem = path / 'caption-voice.wav'
                 voice_cmd = [imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-y']

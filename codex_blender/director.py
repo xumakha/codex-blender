@@ -292,7 +292,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                  on_response=None):
     from .studio import project_path, strict_schema, planner_mcp_overrides
     from . import studio
-    from .planner_policy import choose_model, model_unavailable, suppress_model, scene_context, SPEED_GUIDANCE
+    from .planner_policy import choose_model, model_unavailable, suppress_model, scene_context, SPEED_GUIDANCE, transient_rate_limit
     from .planner_metrics import read_usage, record_call
     from .planner_process import run_planner
     path = project_path(pid)
@@ -326,6 +326,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
     schema.write_text(json.dumps(strict_schema(model.model_json_schema())), encoding="utf-8")
     feedback = ""
     excluded = set()
+    rate_limit_retries = 0
     task_json=json.dumps(task,ensure_ascii=False,separators=(',',':'))
     try:
         timeout = int(os.environ.get('CODEX_PLANNER_TIMEOUT_SECONDS', '1800'))
@@ -381,6 +382,15 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                 with log_path.open('a',encoding='utf-8') as log:
                     log.write(f'\nPlanner fallback: {choice.model} unavailable or at capacity; switching model immediately.\n')
                 continue
+            if (not timed_out and (process.returncode or not result.exists())
+                    and transient_rate_limit(tail) and rate_limit_retries < 1):
+                rate_limit_retries += 1
+                with log_path.open('a', encoding='utf-8') as log:
+                    log.write('\nPlanner HTTP 429: retrying the same request once after 2 seconds; checkpoints retained.\n')
+                for _ in range(10):
+                    checkpoint(pid)
+                    time.sleep(.2)
+                continue
             break
         if timed_out and not result.is_file():
             raise PlannerInterrupted(
@@ -392,6 +402,12 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                 raise PlannerInterrupted(f'Codex không tìm thấy thư mục người dùng ở bước {stage}. Khởi động lại Studio để nạp môi trường HOME/CODEX_HOME rồi chọn Tiếp tục. Assets và checkpoint đã được giữ lại.')
             if 'usage limit' in tail.casefold():
                 raise PlannerInterrupted(f'Codex đã chạm giới hạn usage ở bước {stage}. Xem planning.log để biết thời gian thử lại, rồi chọn Tiếp tục.')
+            if any(value in tail.casefold() for value in ('insufficient_quota','quota_exceeded','exceeded your current quota')):
+                raise PlannerInterrupted(f'Codex báo hết quota ở bước {stage}. Kiểm tra hạn mức của tài khoản rồi Tiếp tục; checkpoint đã được giữ lại.')
+            if transient_rate_limit(tail):
+                raise PlannerInterrupted(f'Codex trả HTTP 429 (Too Many Requests) ở bước {stage}, vẫn lỗi sau một lần tự thử lại. '
+                    'Máy chủ đang giới hạn yêu cầu; thông báo này chưa xác định được hạn mức cụ thể. '
+                    'Các bước đã xong được giữ lại; chờ rồi chọn Tiếp tục. Chi tiết trong planning.log.')
             raise PlannerInterrupted(f'Codex chưa hoàn tất bước {stage} (mã thoát {process.returncode}). Xem lỗi mới nhất trong planning.log rồi chọn Tiếp tục; các bước đã xong được giữ lại.')
         try:
             raw = result.read_text(encoding="utf-8")

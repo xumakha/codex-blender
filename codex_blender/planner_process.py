@@ -6,10 +6,10 @@ import threading
 
 import psutil
 
-from .planner_policy import model_at_capacity
+from .planner_policy import model_at_capacity, transient_rate_limit
 
 
-def capacity_diagnostic(text):
+def _diagnostic(text, matches):
     for line in text.splitlines():
         if line.lstrip().startswith('{'):
             try:
@@ -19,9 +19,17 @@ def capacity_diagnostic(text):
             # Model-generated prose can mention overload as ordinary task data.
             if event.get('type') not in {'error', 'turn.failed', 'response.failed', 'response.error'}:
                 continue
-        if model_at_capacity(line):
+        if matches(line):
             return True
     return False
+
+
+def capacity_diagnostic(text):
+    return _diagnostic(text, model_at_capacity)
+
+
+def rate_limit_diagnostic(text):
+    return _diagnostic(text, transient_rate_limit)
 
 
 def stop_planner_call(result):
@@ -59,7 +67,7 @@ def run_planner(command, *, log_path, offset, result, **kwargs):
                 with Path(log_path).open('rb') as stream:
                     stream.seek(max(offset, Path(log_path).stat().st_size - 2_000_000))
                     tail = stream.read().decode('utf-8', errors='replace')
-                if capacity_diagnostic(tail) and stop_planner_call(result):
+                if (capacity_diagnostic(tail) or rate_limit_diagnostic(tail)) and stop_planner_call(result):
                     return
             except (OSError, psutil.Error):
                 # Monitoring must never discard a valid model response.

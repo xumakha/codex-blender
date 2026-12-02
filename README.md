@@ -55,9 +55,9 @@ Tab **Âm thanh** cho phép dùng lời thoại **Theo prompt**, tải **File c�
 
 Âm lượng nghe thử nhạc, file voice và mẫu TTS cập nhật ngay theo thanh kéo. Voice hỗ trợ tăng tới 200%; 100% là mức của file gốc. Chỉnh volume trong trình phát cũng đồng bộ về thanh kéo và cài đặt đã lưu. Bản mix cuối còn áp dụng giảm nhạc khi có lời đọc và giới hạn đỉnh âm thanh; nghe riêng từng track dùng mức gain đã chọn. Kiểm tra bằng `.\.venv\Scripts\python.exe scripts/qa_preview_volume.py` (audio và API giả lập riêng, không gọi dịch vụ voice hoặc đổi dự án đang dùng).
 
-Mặc định mới: voice 125%, nhạc 3%, tắt tự giảm nhạc khi có lời đọc; các lựa chọn người dùng lưu vẫn được ưu tiên. Studio giữ chế độ voice đã chọn và dùng một bài nhạc xuyên suốt, ưu tiên đúng file đã chọn trong thư viện. Bản xuất bỏ SFX và planner không thêm VFX trang trí; hoạt cảnh 3D, phụ đề và đồ họa giải thích vẫn được giữ. Khi chỉ sửa audio, `audio.encode_video(..., source_video=..., output=...)` chép nguyên luồng hình và phụ đề đã có, phối lại voice/nhạc vào file mới trước khi thay bản xuất cũ.
+Mặc định mới: voice 130%, nhạc 3%, bật tự giảm nhạc khi có lời đọc; các lựa chọn người dùng lưu vẫn được ưu tiên. Ducking hạ nhạc nhẹ theo voice, giữ ít nhất 50% biên độ nhạc đã chọn (giảm tối đa khoảng 6 dB riêng ở bước ducking), vào trong 25 ms và hồi dần với release 450 ms. Bộ giới hạn đỉnh của bản mix vẫn hoạt động khi tổng âm thanh quá lớn. Studio giữ chế độ voice đã chọn và dùng một bài nhạc xuyên suốt, ưu tiên đúng file đã chọn trong thư viện. Bản xuất bỏ SFX và planner không thêm VFX trang trí; hoạt cảnh 3D, phụ đề và đồ họa giải thích vẫn được giữ. Khi chỉ sửa audio, `audio.encode_video(..., source_video=..., output=...)` chép nguyên luồng hình và phụ đề đã có, phối lại voice/nhạc vào file mới trước khi thay bản xuất cũ.
 
-Phụ đề tự dùng **Montserrat Black, weight 900** đi kèm tool (giấy phép SIL OFL trong `codex_blender/resources/fonts/`), luôn **VIẾT HOA**, cỡ chữ lớn và cụm tối đa 4 từ. Nền cam bo tròn chỉ xuất hiện trong thời gian của từ đang được đọc, không kéo qua khoảng nghỉ. Không cần chọn hoặc tải font. Nội dung gửi TTS vẫn giữ nguyên cách viết gốc. Tool giữ mốc từ hợp lệ từ Edge/ElevenLabs và điều chỉnh theo tốc độ voice; nếu thiếu mốc hoặc không khớp chữ, tool căn trực tiếp audio với lời phụ đề bằng [Stable Whisper forced alignment](https://github.com/jianfch/stable-ts#alignment), chạy CPU trên máy. Model `base` được tải một lần vào `studio-data/models/caption-alignment`; audio không được gửi lên dịch vụ căn từ. Kết quả căn được lưu riêng, không ghi đè mốc gốc. Từ bị mất mốc chỉ được phục hồi bằng mốc nhận dạng thật khi từ và ngữ cảnh lân cận khớp; đoạn khó căn được thử lại với khoảng lặng ở hai đầu rồi trừ đúng độ lệch. Không nội suy mốc từ để vượt lỗi. Nếu vẫn thất bại, `render.log` ghi nguyên nhân và file voice cụ thể, các khung render được giữ để tiếp tục; hướng dẫn Internet chỉ áp dụng khi không nạp được model. Phụ đề không có voice vẫn dùng thời gian ước tính được đánh dấu trong `caption-timing.json`. Nội dung phụ đề cần đúng lời đọc; tiếng nền, phát âm hoặc bản chép lời sai có thể làm giảm độ chính xác. Kiểm tra bằng `scripts/qa_montserrat_captions.py`.
+Phụ đề tự dùng **Montserrat Black, weight 900** đi kèm tool (giấy phép SIL OFL trong `codex_blender/resources/fonts/`), luôn **VIẾT HOA**, cỡ chữ lớn và cụm tối đa 4 từ. Nền cam bo tròn chỉ xuất hiện trong thời gian của từ đang được đọc, không kéo qua khoảng nghỉ. Không cần chọn hoặc tải font. Nội dung gửi TTS vẫn giữ nguyên cách viết gốc. Tool giữ mốc từ hợp lệ từ Edge/ElevenLabs và điều chỉnh theo tốc độ voice; nếu thiếu mốc hoặc không khớp chữ, tool căn trực tiếp audio với lời phụ đề bằng [Stable Whisper forced alignment](https://github.com/jianfch/stable-ts#alignment), chạy CPU trên máy. Model `base` được tải một lần vào `studio-data/models/caption-alignment`; audio không được gửi lên dịch vụ căn từ. Kết quả căn được lưu riêng, không ghi đè mốc gốc. Đoạn khó căn được thử lại bằng nhận dạng độc lập và khoảng lặng ở hai đầu. Nếu vẫn chưa căn đủ hoặc model căn từ không khả dụng, tool giữ các mốc hợp lệ khi có thể và ước tính phần còn thiếu trong khoảng có tiếng nói của file voice, rồi tiếp tục xuất video từ các khung đã render. Từ ước tính có `timing: estimated`, báo cáo `caption-timing.json` có `estimated: true`; không coi đây là mốc đo chính xác. Cache riêng lưu nguyên nhân và kết quả ước tính để lần tiếp tục không lặp cùng lỗi; đổi audio hoặc lời phụ đề tạo cache mới. `render.log` ghi chi tiết cảnh báo và tên file voice. Phụ đề không có voice cũng dùng mốc ước tính. File voice hỏng hoặc không đọc được vẫn cần sửa trước khi xuất. Nội dung phụ đề cần đúng lời đọc; tiếng nền, phát âm hoặc bản chép lời sai có thể làm giảm độ chính xác. Kiểm tra bằng `scripts/qa_montserrat_captions.py`.
 
 Thư viện mới **Universal Core & Interior** có 180 asset từ hai ảnh tham khảo mới, tại `assets/generated/universal-interior-v1/`. Mỗi món có GLB, BLEND chỉnh sửa được, PNG và metadata; các mesh được đặt tên riêng, gốc giữa đáy. Mở `catalog.html` hoặc tìm `universal-interior-v1` trong Thư viện assets. Bộ khối, cơ khí, nội thất và bảy diorama là các diễn giải 3D theo ảnh, tĩnh và chưa có rig nhân vật. Thư viện cũ vẫn được giữ nguyên.
 
@@ -249,6 +249,8 @@ Khi bật **Tự động sửa lỗi assets và phân cảnh**, bước dựng a
 
 Asset đang làm dở được giữ đồng thời component, rig, liên kết và mô tả `missing`. Tool kiểm tra phần hiện có, tự ghép lại các component bị bỏ sót trong bản sửa và chỉ chuyển phần thiếu sang bước tạo bổ sung. Không coi asset này là hoàn tất để dựng cảnh. Bộ tham chiếu luôn kèm model và recipe đang dùng; cache tạo bổ sung phân biệt cả cấu trúc, pivot, rig và nội dung file nguồn để tránh dùng nhầm kết quả cũ.
 
+Hoàn thiện rig đang thiếu được phép thêm xương và gắn thêm bộ phận mà vẫn giữ xương/pivot cũ. Khi tách mesh từ model nguồn, tool đối chiếu node GLB thực tế và vị trí nghỉ; bộ phận mới có origin khớp đúng nhưng `asset_pivot` sai được tính lại điểm trích xuất, không dời joint. Nếu cần rig đầy đủ hơn, có thể dùng nguyên recipe đã chuẩn bị trong thư viện với cùng nguồn hình học và giữ transform gốc; bản assembly trước đó được lưu lại. Bản sửa tùy ý làm mất mesh, đổi pivot cũ hoặc thay asset đã hoàn tất vẫn bị từ chối. Sau giới hạn thử tìm trong thư viện, mục còn hợp lệ nhưng chưa hoàn tất giữ nguyên `missing`, ghi `repair_fallbacks` và chuyển sang bước tạo phần thiếu thay vì mắc kẹt ở kiểm kê.
+
 Kiểm kê assets lưu riêng từng mục trong `inventory-state.json` của dự án. Khi một mục sai schema, thiếu số lượng hoặc mất file, các mục còn hợp lệ được giữ nguyên; Codex chỉ nhận mục lỗi để trả bản sửa theo token, rồi tool ghép và kiểm tra tại máy. Tên, ID và trích dẫn hợp lệ được giữ ổn định. Rà soát prompt chỉ trả các mục bổ sung hoặc lỗi cụ thể, không viết lại toàn bộ danh sách. Kết quả rà soát hoàn tất cũng được lưu để dùng lại khi tạm dừng/tiếp tục. Bản lưu cũ được kiểm tra từng mục để phục hồi phần còn tốt. Thư viện vẫn được đọc mới mỗi lần chạy; asset hoàn thành giữ nguyên, chỉ những mục chưa có hình mới tìm thêm trong thư viện vừa cập nhật. Lỗi còn lại sau giới hạn tự sửa được báo rõ cùng tiến độ đã giữ; không bỏ qua vật thể bắt buộc.
 
 Lập kịch bản dùng dàn ý ngắn với ID phân đoạn nguồn, ID asset và ID lời đọc; tool lấy lại nội dung gốc tại máy. Lượt viết cảnh nhận tối đa 4 cảnh để giảm số lần gọi AI, nhưng từng cảnh được kiểm tra và lưu riêng trong `screenplay-work/`. Nếu một cảnh sai, chỉ các cảnh chưa đạt được gửi lại; cảnh đã đạt và dàn ý được dùng lại khi tiếp tục. Tool tự điền đường dẫn model, rig, số lượng, giọng đọc mặc định và timeline liên tục; mốc cảnh/lời thoại rõ trong prompt được giữ đúng. Không có mốc thì thời gian ban đầu là ước tính, sau đó được nối dài theo audio thật. Cả quy trình dùng thư viện và Full AI dùng cơ chế này. Kịch bản hoàn chỉnh đã lưu trước đó vẫn được kiểm tra và dùng lại; không xóa assets hoặc frame render. Số cảnh hoàn thành xuất hiện trong tiến độ. Cơ chế giảm dữ liệu lặp và phạm vi sửa lỗi; tốc độ thực tế phụ thuộc nội dung và dịch vụ AI, không cam kết tỷ lệ tăng tốc cố định.
@@ -287,12 +289,13 @@ bộ mesh hay tạo mã để thực thi. Unity dựng scene, chạy chuyển đ
 FFmpeg ghép video, giọng đọc, nhạc và phụ đề theo thiết lập đã lưu.
 
 Trước khi xuất video, tool render năm mốc của mỗi cảnh trong Unity, đo khung hình và
-pose rồi dùng Codex kiểm tra ảnh thật. Kiểm tra ưu tiên chủ thể trong khung, tỷ lệ,
-mặt nền, tiếp xúc chân/ghế/tay/đạo cụ, nhịp chuyển động và khớp/pivot. Planner nhận
-bounds/pivot từng bộ phận cùng vị trí đầu/cuối xương để bố trí chính xác hơn. Cảnh
-có lỗi được sửa riêng và kiểm tra lại theo số lượt tự sửa đã chọn; cảnh đạt được
-lưu để dùng lại. Lỗi quan trọng chưa sửa được sẽ dừng trước bước xuất video, kèm
-ảnh và nhận xét trong `unity-quality/`, không tự đánh dấu cảnh đó là đạt.
+pose rồi dùng Codex kiểm tra ảnh thật. Tiêu chí nhẹ: đúng và có vật thể chính là đạt.
+Chỉ chặn khi vật thể chính thiếu hoàn toàn, sai loại hoặc không xuất hiện trong mọi
+ảnh mẫu. Bố cục, tỷ lệ, tiếp xúc tay/chân/đạo cụ, tư thế và diễn hoạt chưa hoàn hảo
+được ghi chú, không bắt sửa nhiều lượt. Render lỗi hoặc asset hỏng vẫn bị chặn.
+Cảnh thiếu/sai vật thể được sửa riêng; cảnh đạt được lưu để dùng lại. Nhận xét cũ
+theo tiêu chí khắt khe được phân loại lại một lượt, giữ ảnh và bản báo cáo gốc trong
+`unity-quality/`, không dựng lại geometry hay render lại chỉ vì đổi tiêu chí.
 
 Chỉ bổ sung metadata không gian cho assembly cũ còn thiếu; không xuất lại GLB đã
 hoàn thành. Đổi âm lượng không làm mất kết quả kiểm tra hình ảnh. Đổi camera, pose,
@@ -324,6 +327,10 @@ schema và checkpoint. Model vừa lỗi được tạm bỏ qua trong 10 phút;
 tiến độ. Lỗi usage/quota không làm phát sinh thêm lượt gọi model. Tool không sửa
 cấu hình Codex cá nhân; cơ chế này xử lý vòng chờ retry nội bộ của CLI được mô tả
 trong [OpenAI Docs](https://developers.openai.com/codex/config-reference/).
+
+HTTP 429 không kèm thông tin quota được thử lại một lần sau 2 giây trên cùng model,
+giữ nguyên yêu cầu. Nếu vẫn lỗi, giao diện báo rõ HTTP 429 thay vì chỉ mã thoát 1.
+Thông báo hết quota/usage cụ thể dừng ngay; không đổi model để thử vượt hạn mức.
 
 Thử trên một bản sao project đã có kịch bản và asset:
 

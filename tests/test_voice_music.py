@@ -14,39 +14,44 @@ from codex_blender.sounddesign import prepare_sound, voice_and_music
 
 
 class VoiceMusicTests(unittest.TestCase):
-    def test_real_ducking_reduces_music_and_restores_it_after_last_voice(self):
+    def test_real_ducking_keeps_music_audible_and_restores_it_after_last_voice(self):
         # Measure the music frequency separately from speech in the actual mix.
         rate=48000
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
-            for name,frequency,seconds in [('voice.wav',220,1),('music.wav',1000,4)]:
-                samples=array('h',(round(.2*32767*math.sin(2*math.pi*frequency*i/rate))
+            for name,frequency,seconds in [('voice.wav',220,1),('loud-voice.wav',220,1),('music.wav',1000,4)]:
+                amplitude = .6 if name == 'loud-voice.wav' else .2
+                samples=array('h',(round(amplitude*32767*math.sin(2*math.pi*frequency*i/rate))
                                    for i in range(rate*seconds)))
                 with wave.open(str(root/name),'wb') as out:
                     out.setnchannels(1);out.setsampwidth(2);out.setframerate(rate)
                     out.writeframes(samples.tobytes())
             spec=self.scene().model_dump(mode='json')
-            spec.update(duration=4,music='music.wav',music_volume=.2,voice_volume=1,captions=False)
+            spec.update(duration=4,music='music.wav',music_volume=.03,voice_volume=1.3,captions=False)
             spec['shots'][0]['narration']=[{'start':1,'end':2,'text':'Speech','audio':'voice.wav'}]
             ffmpeg=audio.imageio_ffmpeg.get_ffmpeg_exe()
             command=self.capture_command(root,spec)
             # Replace only the picture input: execute the production audio graph.
             graph=command[command.index('-filter_complex')+1]
-            result=subprocess.run([ffmpeg,'-v','error','-f','lavfi','-i','anullsrc=r=48000:cl=mono',
-                *command[command.index('-i')+2:command.index('-filter_complex')],
-                '-filter_complex',graph,'-map','[a]','-ac','1','-ar',str(rate),
-                '-f','f32le','pipe:1'],capture_output=True,check=True,timeout=30)
-            samples=array('f');samples.frombytes(result.stdout)
-            self.assertGreaterEqual(len(samples),int(3.95*rate),'Music must survive the final voice clip')
-            def music_level(start,end):
-                first,last=round(start*rate),round(end*rate)
-                return 2*abs(sum(samples[i]*math.sin(2*math.pi*1000*i/rate)
-                                 for i in range(first,last)))/(last-first)
-            before=music_level(.4,.8)
-            during=music_level(1.4,1.8)
-            after=music_level(3.2,3.6)
-            self.assertLess(during,before*.3)
-            self.assertGreater(after,before*.85)
+            inputs=command[command.index('-i')+2:command.index('-filter_complex')]
+            for voice in ('voice.wav','loud-voice.wav'):
+                with self.subTest(voice=voice):
+                    source=[str(root/voice) if value==str(root/'voice.wav') else value for value in inputs]
+                    result=subprocess.run([ffmpeg,'-v','error','-f','lavfi','-i','anullsrc=r=48000:cl=mono',
+                        *source,'-filter_complex',graph,'-map','[a]','-ac','1','-ar',str(rate),
+                        '-f','f32le','pipe:1'],capture_output=True,check=True,timeout=30)
+                    samples=array('f');samples.frombytes(result.stdout)
+                    self.assertGreaterEqual(len(samples),int(3.95*rate),'Music must survive the final voice clip')
+                    def music_level(start,end):
+                        first,last=round(start*rate),round(end*rate)
+                        return 2*abs(sum(samples[i]*math.sin(2*math.pi*1000*i/rate)
+                                         for i in range(first,last)))/(last-first)
+                    before=music_level(.4,.8)
+                    during=music_level(1.4,1.8)
+                    after=music_level(3.2,3.6)
+                    self.assertGreater(during,before*.49,'Ducking must retain at least half the music amplitude')
+                    self.assertLess(during,before*.8,'Speech must still lower the music')
+                    self.assertGreater(after,before*.9)
 
     def test_new_draft_scene_and_plan_share_balanced_defaults_with_ducking(self):
         plan=VideoPlan(title='Default audio',duration=3,style='3D',shots=[{

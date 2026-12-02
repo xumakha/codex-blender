@@ -217,6 +217,48 @@ class UnityBackendTests(unittest.TestCase):
             self.assertIn('unity-scenes.json', jobs.status(path.name)['artifacts'])
         self.assertFalse((path / 'scene.blend').exists())
 
+    def test_worker_exit_after_completion_write_is_not_reported_as_interruption(self):
+        import psutil
+        path=self.root/('b'*32);path.mkdir()
+        (path/'unity-scene.json').write_text('{"renderer":"unity"}')
+        (path/'unity-scenes.json').write_text('{"scenes":[{"scene_path":"Assets/Test.unity"}]}')
+        Image.new('RGB',(2,2)).save(path/'preview.png')
+        status={'id':path.name,'title':'Test','state':'rendering','renderer':'unity',
+                'mode':'preview','frames_total':1,'pid':99,'process_created':123}
+        jobs.write_json(path/'status.json',status)
+        def worker_exited(pid):
+            jobs.write_json(path/'status.json',{**status,'state':'completed'})
+            raise psutil.NoSuchProcess(pid)
+        with patch.object(jobs,'OUTPUTS',self.root),patch('psutil.Process',side_effect=worker_exited):
+            result=jobs.status(path.name)
+        self.assertEqual(result['state'],'completed')
+        self.assertEqual(result['frames_rendered'],1)
+        self.assertNotIn('error',result)
+
+    def test_worker_exit_does_not_mask_its_final_failure_message(self):
+        import psutil
+        path=self.root/('b'*32);path.mkdir()
+        status={'id':path.name,'title':'Test','state':'rendering','renderer':'unity',
+                'mode':'preview','frames_total':1,'pid':99,'process_created':123}
+        jobs.write_json(path/'status.json',status)
+        def worker_exited(pid):
+            jobs.write_json(path/'status.json',{**status,'state':'failed','error':'Native renderer diagnostic'})
+            raise psutil.NoSuchProcess(pid)
+        with patch.object(jobs,'OUTPUTS',self.root),patch('psutil.Process',side_effect=worker_exited):
+            result=jobs.status(path.name)
+        self.assertEqual(result['error'],'Native renderer diagnostic')
+
+    def test_missing_worker_still_fails_but_access_denied_does_not_prove_exit(self):
+        import psutil
+        path=self.root/('b'*32);path.mkdir()
+        jobs.write_json(path/'status.json',{'id':path.name,'title':'Test','state':'rendering',
+            'renderer':'unity','mode':'preview','frames_total':1,'pid':99,'process_created':123})
+        with patch.object(jobs,'OUTPUTS',self.root):
+            with patch('psutil.Process',side_effect=psutil.NoSuchProcess(99)):
+                self.assertEqual(jobs.status(path.name)['state'],'failed')
+            with patch('psutil.Process',side_effect=psutil.AccessDenied(99)):
+                self.assertEqual(jobs.status(path.name)['state'],'rendering')
+
     def test_speech_float_endpoints_are_snapped_without_retiming_narration(self):
         from codex_blender.unity_planner import UnityLayouts, UnityLayout, Placement, build_scene
         from codex_blender.models import VideoPlan, ShotBrief, ActionBinding
