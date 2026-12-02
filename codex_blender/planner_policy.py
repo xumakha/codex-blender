@@ -54,7 +54,17 @@ def model_unavailable(message):
     if 'usage limit' in text or 'rate limit' in text:
         return False
     return bool(re.search(r'model[^\n]{0,180}(?:not supported|not available|not found|does not exist)', text)
-                or 'model_not_found' in text or 'not supported when using codex' in text)
+                or 'model_not_found' in text or 'not supported when using codex' in text
+                or model_at_capacity(message))
+
+
+def model_at_capacity(message):
+    """Provider overload only; quota and account limits must not start more calls."""
+    text = message.casefold()
+    if any(value in text for value in ('usage limit', 'rate limit', 'insufficient_quota')):
+        return False
+    return bool(re.search(r'(?:selected\s+)?model[^\n]{0,100}(?:at capacity|overloaded)', text)
+                or 'model_overloaded' in text or 'overloaded_error' in text)
 
 
 def _text(value):

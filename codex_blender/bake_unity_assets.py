@@ -97,10 +97,14 @@ def bake(item, assets):
             spatial[name]['support_surfaces'] = support_surfaces(meshes)
     rig_geometry = {rig['name']: {bone['name']: {'head': bone['head'], 'tail': bone['tail'],
                     'objects': bone['objects']} for bone in rig['bones']} for rig in item['rigs']}
+    from codex_blender.unity_assets import exported_node_aliases
+    authored_names = {name: obj.name for name, obj in {**authored, **armatures}.items()}
     if item.get('metadata_only'):
         sidecar = output.with_suffix('.unity.json')
         previous = json.loads(sidecar.read_text(encoding='utf-8'))
-        previous.update(spatial=spatial, spatial_version=2, rig_geometry=rig_geometry, validation=validation)
+        document, _ = read_glb(output)
+        previous.update(spatial=spatial, spatial_version=2, rig_geometry=rig_geometry, validation=validation,
+                        node_aliases=exported_node_aliases(document, authored_names))
         sidecar.write_text(json.dumps(previous, ensure_ascii=False, indent=2), encoding='utf-8')
         print('Updated spatial metadata only:', item['name'], flush=True)
         return
@@ -160,7 +164,9 @@ def bake(item, assets):
     bpy.ops.export_scene.gltf(filepath=str(partial), export_format='GLB',
                               export_animations=False, export_skins=True, use_selection=True)
     partial.replace(output)
+    document, _ = read_glb(output)
     metadata = {'name': item['name'], 'bounds': bounds, 'bone_axes': axes, 'validation': validation,
+                'node_aliases': exported_node_aliases(document, authored_names),
                 'spatial': spatial, 'spatial_version':2, 'rig_geometry': rig_geometry,
                 'nodes': [obj['name'] for obj in objects],
                 'node_defaults': {obj['name']: {'visible': obj.get('visible', True),

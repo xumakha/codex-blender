@@ -71,6 +71,8 @@ def compile_packet(scene, root):
                 item['assembly_metadata'] = json.loads(sidecar.read_text(encoding='utf-8')) if sidecar.exists() else {}
                 raw = source.read_bytes()
                 document = json.loads(raw[20:20 + struct.unpack_from('<I', raw, 12)[0]])
+                from .unity_assets import validate_node_metadata
+                validate_node_metadata(document, item['assembly_metadata'])
                 roots = document.get('scenes', [{}])[document.get('scene', 0)].get('nodes', [])
                 if len(roots) == 1:
                     item['import_root_name'] = document['nodes'][roots[0]].get('name')
@@ -102,6 +104,46 @@ def compile_packet(scene, root):
 
 
 def render(path, spec, root, mode, update):
+    """Recover known node/import failures twice, keeping a durable retry budget."""
+    from .unity_assets import UnityNodeMetadataError, repair_scene_node_metadata
+    report_path = Path(path) / 'unity-recovery.json'
+    report = json.loads(report_path.read_text(encoding='utf-8')) if report_path.exists() else {'attempts': []}
+    while True:
+        checkpoint(path)
+        try:
+            result = _render_once(path, spec, root, mode, update)
+            if report['attempts']:
+                report['state'] = 'completed'
+                write_json(report_path, report)
+            return result
+        except (RuntimeError, UnityNodeMetadataError) as exc:
+            known = isinstance(exc, UnityNodeMetadataError) or any(message in str(exc) for message in (
+                'Missing asset node:', 'Missing or ambiguous exported node:', 'Unity model has not imported:'))
+            if not known or len(report['attempts']) >= 2:
+                if report['attempts']:
+                    report.update(state='failed', error=str(exc))
+                    write_json(report_path, report)
+                raise
+            checkpoint(path)
+            attempt = {'number': len(report['attempts']) + 1, 'error': str(exc), 'state': 'repairing'}
+            report['attempts'].append(attempt)
+            write_json(report_path, report)
+            update(state='rendering', recovery_attempt=attempt['number'],
+                   recovery_detail='Unity: tự sửa ánh xạ node và thử lại')
+            try:
+                repaired = repair_scene_node_metadata(spec, root, Path(path) / 'node-recovery')
+            except Exception as repair_error:
+                attempt.update(state='failed', repair_error=str(repair_error))
+                write_json(report_path, report)
+                raise RuntimeError('Unity node recovery failed: ' + str(repair_error)) from exc
+            attempt.update(state='repaired' if repaired else 'unavailable', assets=repaired)
+            write_json(report_path, report)
+            if not repaired:
+                raise
+            print(f'Unity: repaired node metadata; retry {attempt["number"]}/2', flush=True)
+
+
+def _render_once(path, spec, root, mode, update):
     print('Unity: checking project and Editor bridge', flush=True)
     project = project_directory()
     install(project)

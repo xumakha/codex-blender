@@ -88,6 +88,34 @@ class PlannerCallsTests(unittest.TestCase):
                 self.call()
         self.assertEqual(worker.call_count, 1)
 
+    def test_capacity_switches_model_without_consuming_json_repair_attempt(self):
+        def overloaded(command,**kwargs):
+            kwargs['stdout'].write('WARN responses_retry: Selected model is at capacity. Please try a different model.\n')
+            return subprocess.CompletedProcess(command,1)
+        with patch.object(director.subprocess,'run',side_effect=[None]) as worker:
+            calls=0
+            def run(command,**kwargs):
+                nonlocal calls
+                calls+=1
+                return overloaded(command,**kwargs) if calls==1 else self.successful(command,**kwargs)
+            worker.side_effect=run
+            self.assertEqual(self.call(attempts=1),self.design)
+        self.assertEqual(worker.call_count,2)
+        first,second=worker.call_args_list
+        self.assertIn('model="gpt-6-luna"',first.args[0])
+        self.assertIn('model="gpt-6.1-terra"',second.args[0])
+        self.assertEqual(first.kwargs['input'],second.kwargs['input'])
+
+    def test_all_overloaded_models_stop_after_one_call_each(self):
+        def overloaded(command,**kwargs):
+            kwargs['stdout'].write('Selected model is at capacity.\n')
+            return subprocess.CompletedProcess(command,1)
+        with patch.object(director.subprocess,'run',side_effect=overloaded) as worker:
+            with self.assertRaises(director.PlannerInterrupted):
+                self.call(attempts=3)
+        self.assertLessEqual(worker.call_count,len(AVAILABLE))
+        self.assertGreater(worker.call_count,1)
+
     def test_completed_checkpoint_is_reused_even_when_policy_catalog_changes(self):
         with patch.object(director.subprocess, 'run', side_effect=self.successful) as worker:
             first = self.call()

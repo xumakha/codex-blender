@@ -294,6 +294,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
     from . import studio
     from .planner_policy import choose_model, model_unavailable, suppress_model, scene_context, SPEED_GUIDANCE
     from .planner_metrics import read_usage, record_call
+    from .planner_process import run_planner
     path = project_path(pid)
     if attempts is None:
         attempts = 1+(draft.max_repair_attempts if draft.auto_repair else 0)
@@ -357,7 +358,8 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                 log.write(f'Planner route: model={choice.model}, effort={choice.effort}, service_tier=default; {choice.reason}\n')
                 log.write(f"Planner input: {len(task_json.encode('utf-8'))} task bytes\n");log.flush()
                 try:
-                    process = subprocess.run(cmd, input=full_instructions+feedback+"\nINPUT:\n"+task_json,
+                    process = run_planner(cmd, log_path=log_path, offset=offset, result=result,
+                        input=full_instructions+feedback+"\nINPUT:\n"+task_json,
                         stdout=log, stderr=log, text=True, encoding="utf-8", cwd=ROOT, env=codex_environment(), timeout=timeout,
                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 except subprocess.TimeoutExpired:
@@ -376,6 +378,8 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
             if not timed_out and (process.returncode or not result.exists()) and model_unavailable(tail):
                 excluded.add(choice.model)
                 suppress_model(choice.model)
+                with log_path.open('a',encoding='utf-8') as log:
+                    log.write(f'\nPlanner fallback: {choice.model} unavailable or at capacity; switching model immediately.\n')
                 continue
             break
         if timed_out and not result.is_file():

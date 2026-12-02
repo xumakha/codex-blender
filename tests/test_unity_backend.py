@@ -11,6 +11,106 @@ from codex_blender.models import SceneSpec, Shot, Object, Camera, Keyframe, Node
 
 
 class UnityBackendTests(unittest.TestCase):
+    def test_missing_node_recovers_then_retries_same_output(self):
+        with patch.object(unity_backend,'_render_once',side_effect=[RuntimeError('Missing asset node: hinge'),None]) as render, \
+             patch('codex_blender.unity_assets.repair_scene_node_metadata',return_value=['assembly.glb']) as repair, \
+             patch.object(unity_backend,'checkpoint'):
+            unity_backend.render(self.root,self.scene,self.assets,'preview',lambda **kwargs:None)
+        self.assertEqual(render.call_count,2)
+        self.assertEqual(render.call_args_list[0],render.call_args_list[1])
+        repair.assert_called_once()
+        report=json.loads((self.root/'unity-recovery.json').read_text())
+        self.assertEqual(report['state'],'completed')
+        self.assertEqual(len(report['attempts']),1)
+
+    def test_node_recovery_is_bounded_durable_and_keeps_frames(self):
+        frame=self.root/'frame_0001.png';frame.write_bytes(b'existing completed frame')
+        with patch.object(unity_backend,'_render_once',side_effect=RuntimeError('Missing asset node: hinge')) as render, \
+             patch('codex_blender.unity_assets.repair_scene_node_metadata',return_value=['assembly.glb']) as repair, \
+             patch.object(unity_backend,'checkpoint'):
+            for expected_calls in (3,4):
+                with self.assertRaisesRegex(RuntimeError,'Missing asset node'):
+                    unity_backend.render(self.root,self.scene,self.assets,'video',lambda **kwargs:None)
+                self.assertEqual(render.call_count,expected_calls)
+            self.assertEqual(repair.call_count,2)
+        self.assertEqual(frame.read_bytes(),b'existing completed frame')
+        self.assertEqual(len(json.loads((self.root/'unity-recovery.json').read_text())['attempts']),2)
+
+    def test_unrelated_errors_are_not_retried(self):
+        with patch.object(unity_backend,'_render_once',side_effect=RuntimeError('Shader compilation failed')) as render, \
+             patch('codex_blender.unity_assets.repair_scene_node_metadata') as repair, \
+             patch.object(unity_backend,'checkpoint'):
+            with self.assertRaisesRegex(RuntimeError,'Shader compilation'):
+                unity_backend.render(self.root,self.scene,self.assets,'preview',lambda **kwargs:None)
+            render.assert_called_once();repair.assert_not_called()
+
+    def test_stale_node_metadata_is_rejected_before_queueing_unity(self):
+        from codex_blender.unity_assets import UnityNodeMetadataError
+        metadata=json.loads(self.model.with_suffix('.unity.json').read_text())
+        metadata['node_aliases']={'hinge':'hinge.404'}
+        self.model.with_suffix('.unity.json').write_text(json.dumps(metadata))
+        with self.assertRaises(UnityNodeMetadataError):
+            unity_backend.compile_packet(self.scene,self.assets)
+
+    def test_node_repair_updates_metadata_only_and_deduplicates_assets(self):
+        from codex_blender.unity_assets import repair_scene_node_metadata
+        source=self.assets/'generated/unity-prepared/test/assembly.glb'
+        source.parent.mkdir(parents=True)
+        source.write_bytes(self.model.read_bytes())
+        source.with_name('assembly.json').write_text('{"objects":[],"rigs":[]}')
+        source.with_suffix('.unity.json').write_text('{"name":"Assembly","nodes":["hinge"]}')
+        scene=self.scene.model_copy(deep=True)
+        scene.shots[0].objects[0].asset=source.relative_to(self.assets).as_posix()
+        scene.shots.append(scene.shots[0].model_copy(deep=True))
+        before=source.read_bytes()
+        with patch('codex_blender.unity_assets._run_bakes') as bake:
+            self.assertEqual(repair_scene_node_metadata(scene,self.assets,self.root/'repair'),
+                             [scene.shots[0].objects[0].asset])
+            items=bake.call_args.args[0]
+            self.assertEqual(len(items),1)
+            self.assertTrue(items[0]['metadata_only'])
+        self.assertEqual(source.read_bytes(),before)
+
+    def test_preparation_repairs_stale_alias_cache_without_rebaking_geometry(self):
+        from codex_blender.unity_assets import prepare
+        requirement={'id':'test','label':'Test','objects':[{'name':'hinge','kind':'model','asset':'assembly.glb'}],'rigs':[]}
+        def bake(items,root,work):
+            for item in items:
+                target=Path(item['output']);target.parent.mkdir(parents=True,exist_ok=True)
+                if not item.get('metadata_only'):
+                    target.write_bytes(self.model.read_bytes())
+                target.with_suffix('.unity.json').write_text(json.dumps({
+                    'nodes':['hinge'],'node_aliases':{'hinge':'hinge'},'spatial_version':2,'rig_geometry':{}}))
+        with patch('codex_blender.unity_assets._run_bakes',side_effect=bake) as exporter:
+            result=prepare([requirement],self.assets,self.root/'work')
+            target=self.assets/result['test']['asset']
+            before=target.read_bytes()
+            prepare([requirement],self.assets,self.root/'work')
+            self.assertEqual(exporter.call_count,1)
+            metadata=json.loads(target.with_suffix('.unity.json').read_text())
+            metadata['node_aliases']={'hinge':'hinge.404'}
+            target.with_suffix('.unity.json').write_text(json.dumps(metadata))
+            repaired=prepare([requirement],self.assets,self.root/'work')
+            self.assertEqual(exporter.call_count,2)
+            self.assertTrue(exporter.call_args.args[0][0]['metadata_only'])
+            self.assertEqual(repaired['test']['node_aliases'],{'hinge':'hinge'})
+            self.assertEqual(target.read_bytes(),before)
+
+    def test_exported_aliases_keep_actual_wrapper_not_similar_mesh_or_repeat(self):
+        from codex_blender.unity_assets import exported_node_aliases
+        document={'nodes':[{'name':name} for name in [
+            'mountain_root','mountain_mass.001','mountain_mass.002','mountain_mass__R1_1',
+            'pelvis','pelvis']]}
+        aliases={'mountain_root':'mountain_root','mountain_mass':'mountain_mass.002',
+                 'mountain_mass__R1_1':'mountain_mass__R1_1','pelvis':'pelvis'}
+        self.assertEqual(exported_node_aliases(document,aliases),aliases)
+        with self.assertRaisesRegex(ValueError,'mountain_mass'):
+            exported_node_aliases(document,{'mountain_mass':'mountain_mass'})
+        with self.assertRaises(ValueError):
+            exported_node_aliases(document,{'a':'pelvis'})
+        with self.assertRaises(ValueError):
+            exported_node_aliases(document,{'a':'mountain_mass.002','b':'mountain_mass.002'})
+
     def test_register_only_rendered_validated_assemblies_and_skip_text(self):
         from codex_blender.unity_assets import register_scene_assets
         from codex_blender.asset_manager import AssetManager
@@ -47,7 +147,8 @@ class UnityBackendTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.assets = self.root / 'assets'
         self.assets.mkdir()
-        data = json.dumps({'asset': {'version': '2.0'}, 'meshes': [{'primitives': []}]}).encode()
+        data = json.dumps({'asset': {'version': '2.0'}, 'meshes': [{'primitives': []}],
+                           'nodes':[{'name':name} for name in ['hinge','rig','arm']]}).encode()
         data += b' ' * (-len(data) % 4)
         self.model = self.assets / 'assembly.glb'
         self.model.write_bytes(struct.pack('<4sIII4s', b'glTF', 2, 20 + len(data), len(data), b'JSON') + data)

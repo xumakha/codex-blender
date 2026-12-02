@@ -310,6 +310,21 @@ Chọn đối tượng `Frame Studio` trong scene, chỉnh `Time` hoặc `Play P
 `unity-scenes.json`; job Blender cũ vẫn dùng `scene.blend`. Pause/resume giữ frame
 đã xuất. Unity Editor phải mở, không ở Play Mode và không có lỗi biên dịch.
 
+Tên node được đối chiếu với GLB trước khi gửi sang Unity. Tool lưu ánh xạ tên recipe
+sang tên Blender thực sự xuất để tránh chọn nhầm mesh con khi tên có hậu tố `.001`.
+Cache sai ánh xạ được cập nhật metadata từ recipe, không ghi lại geometry. Nếu worker
+vẫn gặp lỗi thiếu node hoặc model chưa import, nó sửa metadata và thử lại tối đa hai
+lần trên cùng job; số lần thử được lưu trong `unity-recovery.json`, giữ nguyên frame
+đã hoàn thành. Lỗi khác hoặc lỗi còn tồn tại sau giới hạn được báo để kiểm tra tiếp.
+
+Khi Codex báo model quá tải (`at capacity`), tool theo dõi log trực tiếp và ngắt
+lượt CLI đang chờ để chuyển ngay sang model khả dụng khác, giữ nguyên prompt,
+schema và checkpoint. Model vừa lỗi được tạm bỏ qua trong 10 phút; mỗi model chỉ
+được thử một lần trong lượt gọi đó. Nếu tất cả model đều bận, tác vụ dừng có lưu
+tiến độ. Lỗi usage/quota không làm phát sinh thêm lượt gọi model. Tool không sửa
+cấu hình Codex cá nhân; cơ chế này xử lý vòng chờ retry nội bộ của CLI được mô tả
+trong [OpenAI Docs](https://developers.openai.com/codex/config-reference/).
+
 Thử trên một bản sao project đã có kịch bản và asset:
 
 ```powershell

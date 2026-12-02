@@ -12,10 +12,22 @@ from codex_blender import unity_quality as quality
 
 
 class UnityQualityTests(unittest.TestCase):
+    def test_visual_cache_tracks_nonidentity_node_aliases_only(self):
+        original=quality.visual_key(self.scene,self.assets)
+        sidecar=self.model.with_suffix('.unity.json')
+        metadata=json.loads(sidecar.read_text())
+        metadata['node_aliases']={'arm':'arm'}
+        sidecar.write_text(json.dumps(metadata))
+        self.assertEqual(quality.visual_key(self.scene,self.assets),original)
+        metadata['node_aliases']={'arm':'arm.002'}
+        sidecar.write_text(json.dumps(metadata))
+        self.assertNotEqual(quality.visual_key(self.scene,self.assets),original)
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name);self.assets=self.root/'assets';self.assets.mkdir()
-        payload=json.dumps({'asset':{'version':'2.0','generator':'test'},'meshes':[{'primitives':[]}]}).encode()
+        payload=json.dumps({'asset':{'version':'2.0','generator':'test'},'meshes':[{'primitives':[]}],
+                            'nodes':[{'name':'arm'},{'name':'arm.002'}]}).encode()
         payload+=b' '*(-len(payload)%4)
         self.model=self.assets/'hero.glb'
         self.model.write_bytes(struct.pack('<4sIII4s',b'glTF',2,20+len(payload),len(payload),b'JSON')+payload)

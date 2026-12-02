@@ -56,6 +56,14 @@ def visual_key(scene, root):
         # Spatial annotations and validation reports do not alter rendered pixels.
         shot['objects'] = [{**item,'assembly_metadata':{key:item.get('assembly_metadata',{}).get(key)
                            for key in ('bone_axes','node_defaults')}} for item in shot['objects']]
+    # Nonidentity aliases affect which transform receives animation. Identity
+    # metadata upgrades preserve approved visuals and need no repeated AI review.
+    for shot, original in zip(shots, packet['shots']):
+        for item, source in zip(shot['objects'], original['objects']):
+            aliases = {key:value for key,value in source.get('assembly_metadata',{}).get('node_aliases',{}).items()
+                       if key != value}
+            if aliases:
+                item['assembly_metadata']['node_aliases'] = aliases
     sources = sorted({item['asset'] for shot in shots for item in shot['objects'] if item.get('asset')})
     if scene.font:
         sources = sorted(set([*sources,scene.font]))

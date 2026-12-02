@@ -199,6 +199,27 @@ namespace FrameStudio.Editor
                 restScale = target.localScale };
         }
 
+        static void RestoreAuthoredNames(Transform root, JObject metadata)
+        {
+            if (!(metadata?["node_aliases"] is JObject aliases)) return;
+            // Snapshot before renaming: a logical name may equal another node's
+            // exported name. Never guess .001/.002 suffixes or rename a mesh child.
+            var transforms = root.GetComponentsInChildren<Transform>(true);
+            var targets = new List<(Transform target, string name)>();
+            foreach (var alias in aliases.Properties())
+            {
+                // A bone and its mesh wrapper may legitimately share a name.
+                // Identity entries need no mutation; Find keeps its rig scope.
+                if (alias.Name == (string)alias.Value) continue;
+                var candidates = transforms.Where(t => t.name == (string)alias.Value).ToList();
+                var visible = candidates.Where(t => t.GetComponentsInChildren<Renderer>(true).Length > 0).ToList();
+                var target = candidates.Count == 1 ? candidates[0] : visible.Count == 1 ? visible[0] : null;
+                if (!target) throw new InvalidOperationException("Missing or ambiguous exported node: " + alias.Name + " -> " + alias.Value);
+                targets.Add((target, alias.Name));
+            }
+            foreach (var item in targets) item.target.name = item.name;
+        }
+
         static void BuildShot(int index)
         {
             if (currentShot == index) return;
@@ -238,6 +259,7 @@ namespace FrameStudio.Editor
                         skin.forceMatrixRecalculationPerRender = true;
                     }
                     var metadata = item["assembly_metadata"] as JObject;
+                    RestoreAuthoredNames(instance.transform, metadata);
                     if (metadata?["node_defaults"] is JObject defaults)
                         foreach (var property in defaults.Properties())
                         {

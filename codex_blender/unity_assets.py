@@ -10,6 +10,76 @@ from . import config
 from .jobs import write_json
 
 
+class UnityNodeMetadataError(ValueError):
+    pass
+
+
+def validate_node_metadata(document, metadata):
+    """Check the logical component contract against real GLB names before Unity."""
+    names = set(metadata.get('nodes', [])) | set(metadata.get('node_defaults', {})) | set(metadata.get('rigs', {}))
+    aliases = metadata.get('node_aliases', {})
+    try:
+        exported_node_aliases(document, {name: aliases.get(name, name) for name in names})
+    except ValueError as exc:
+        raise UnityNodeMetadataError(str(exc)) from exc
+
+
+def _read_document(path):
+    import struct
+    with Path(path).open('rb') as stream:
+        stream.seek(12)
+        length, kind = struct.unpack('<I4s', stream.read(8))
+        if kind != b'JSON':
+            raise ValueError('Unity asset needs a GLB JSON chunk')
+        return json.loads(stream.read(length))
+
+
+def _run_bakes(items, root, work):
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    request = work / 'unity-assets-request.json'
+    write_json(request, {'source_library': str(root), 'assets': items})
+    with (work / 'unity-assets-blender.log').open('a', encoding='utf-8') as log:
+        subprocess.run(config.blender_command() + [str(config.ROOT / 'codex_blender/bake_unity_assets.py'),
+            '--', str(request)], cwd=config.ROOT, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+            stdout=log, stderr=log, check=True, timeout=900,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+
+
+def repair_scene_node_metadata(scene, root, work):
+    """Reconstruct names from saved recipes without rewriting any geometry."""
+    value = scene.model_dump(mode='json') if hasattr(scene, 'model_dump') else scene
+    objects = [obj for shot in value.get('shots', []) for obj in shot['objects']] if value.get('shots') else value.get('objects', [])
+    sources = sorted({obj['asset'] for obj in objects if obj.get('kind') == 'model'
+                      and (obj.get('asset') or '').startswith('generated/unity-prepared/')})
+    items = []
+    for source in sources:
+        path = config.asset_path(source, root)
+        recipe = json.loads(path.with_name('assembly.json').read_text(encoding='utf-8'))
+        metadata = json.loads(path.with_suffix('.unity.json').read_text(encoding='utf-8'))
+        items.append({'objects': recipe['objects'], 'rigs': recipe['rigs'],
+                      'name': metadata['name'], 'output': str(path), 'metadata_only': True})
+    if not items:
+        return []
+    _run_bakes(items, Path(root).resolve(), work)
+    for source in sources:
+        path = config.asset_path(source, root)
+        validate_node_metadata(_read_document(path), json.loads(path.with_suffix('.unity.json').read_text(encoding='utf-8')))
+    return sources
+
+
+def exported_node_aliases(document, authored_names):
+    """Record actual exported object names; never infer Blender suffixes in Unity."""
+    from collections import Counter
+    names = Counter(node.get('name') for node in document.get('nodes', []))
+    for logical, actual in authored_names.items():
+        if names[actual] == 0 or (logical != actual and names[actual] != 1):
+            raise ValueError(f'Unity assembly node {logical}: expected one exported {actual}, found {names[actual]}')
+    if len(set(authored_names.values())) != len(authored_names):
+        raise ValueError('Unity authored nodes must map to distinct exported objects')
+    return dict(authored_names)
+
+
 def register_reviewed(root, asset, preview):
     """Register a validated assembly only after an actual Unity render exists."""
     from .asset_manager import AssetManager
@@ -90,22 +160,23 @@ def prepare(requirements, root, work):
         if path.is_file() and path.with_suffix('.unity.json').is_file():
             config.validate_glb(path)
             metadata = json.loads(path.with_suffix('.unity.json').read_text(encoding='utf-8'))
-            if metadata.get('spatial_version',0) < 2 or 'rig_geometry' not in metadata:
+            try:
+                validate_node_metadata(_read_document(path), metadata)
+                valid_names = True
+            except UnityNodeMetadataError:
+                valid_names = False
+            if (metadata.get('spatial_version',0) < 2 or 'rig_geometry' not in metadata
+                    or 'node_aliases' not in metadata or not valid_names):
                 items.append({**recipe, 'name': value['label'], 'output': str(path), 'metadata_only': True})
         else:
             items.append({**recipe, 'name': value['label'], 'output': str(path),
                           'calibration': str(work / ('rig-calibration-' + digest + '.glb'))})
     if items:
-        request = work / 'unity-assets-request.json'
-        write_json(request, {'source_library': str(root), 'assets': items})
-        with (work / 'unity-assets-blender.log').open('a', encoding='utf-8') as log:
-            subprocess.run(config.blender_command() + [str(config.ROOT / 'codex_blender/bake_unity_assets.py'),
-                '--', str(request)], cwd=config.ROOT, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
-                stdout=log, stderr=log, check=True, timeout=900,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        _run_bakes(items, root, work)
     for item in result.values():
         config.validate_glb(item['path'])
         item.update(json.loads(item['path'].with_suffix('.unity.json').read_text(encoding='utf-8')))
+        validate_node_metadata(_read_document(item['path']), item)
         item.pop('path')
     write_json(work / 'unity-asset-catalog.json', result)
     return result
