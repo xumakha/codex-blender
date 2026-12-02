@@ -68,6 +68,13 @@ def _reuse_key(draft, requirement, root):
                for key in ('label', 'source', 'missing', 'role')}
     request.update(version=1, count=requirement.count, style=draft.style,
                    references=[_file_hash(asset_path(name, root)) for name in draft.references])
+    if requirement.objects:
+        # A partial assembly's local pivots, rig and source geometry are part of
+        # the request. A matching brief alone cannot safely reuse an old export.
+        request.update(version=2, retained={key:requirement.model_dump(mode='json')[key]
+                       for key in ('objects', 'rigs', 'required_links')},
+                       retained_sources={name:_file_hash(asset_path(name, root))
+                           for name in sorted({obj.asset for obj in requirement.objects if obj.asset})})
     return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -237,7 +244,8 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
     from .asset_generation import GeneratedAssembly, GENERATE, generation_context, validate_generated
     root = root.resolve()
     seed = hashlib.sha256(('asset-gen-v4-reuse'+pid+requirement.id+requirement.source+
-                           requirement.label+requirement.missing).encode()).hexdigest()[:16]
+                           requirement.label+requirement.missing+
+                           (_reuse_key(draft, requirement, root) if requirement.objects else '')).encode()).hexdigest()[:16]
     work_root = studio.project_path(pid)/'asset-repairs'/seed
     work_root.mkdir(parents=True, exist_ok=True)
     state_path = work_root/'state.json'

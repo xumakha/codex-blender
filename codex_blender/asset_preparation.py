@@ -87,8 +87,10 @@ Frozen characters CAN be split into named mesh parts, given real skeletons and a
 stage. Existing materials can be recolored, made icy/transparent or changed for spoiled food. Fridges
 can have independently movable doors and existing shelves extracted. Do not claim these are impossible.
 Static construction must first use existing library parts. Only when existing geometry and assembly
-cannot meet the shape or required articulation, set objects=[] and missing to a concise Vietnamese
-adaptation brief for the missing component. Preserve original assets and register reusable additions.
+cannot meet the shape or required articulation, set missing to a concise Vietnamese
+adaptation brief for the missing component. If part of an assembly is already usable, retain its
+objects, rigs and required_links alongside missing; the generation stage completes only that gap.
+Preserve original assets and register reusable additions.
 Do not omit the requirement or replace it with an unrelated asset.
 Generation completes before screenplay and render. reason explains why EACH selected
 asset/component fits this requirement and its requested action. Keep the output concise.
@@ -159,10 +161,11 @@ def validate_requirement(requirement,models,prompt,root):
     """Validate one inventory entry without changing it or its valid siblings."""
     allowed={m['path'] for m in models};original=' '.join(prompt.casefold().split())
     if ' '.join(requirement.source.casefold().split()) not in original:raise ValueError(f'{requirement.label}: source phải trích nguyên văn prompt')
-    if requirement.missing:
-        if requirement.objects:raise ValueError(f'{requirement.label}: ghi thiếu asset thì không dùng model thay thế')
+    if requirement.missing and not requirement.objects:
+        if requirement.rigs or requirement.required_links:
+            raise ValueError(f'{requirement.label}: rig và liên kết cần component hiện có')
         return
-    if not paths(requirement):raise ValueError(f'{requirement.label}: nếu đây là camera/âm thanh/thông số/điều cấm thì chuyển sang constraints; nếu là vật thể cần xuất hiện thì chọn model hoặc ghi missing')
+    if not requirement.missing and not paths(requirement):raise ValueError(f'{requirement.label}: nếu đây là camera/âm thanh/thông số/điều cấm thì chuyển sang constraints; nếu là vật thể cần xuất hiện thì chọn model hoặc ghi missing')
     check_models(requirement.objects,allowed,root)
     validate_objects(requirement.objects,Camera(),1)
     validate_rigs(requirement.rigs,requirement.objects,1)
@@ -171,7 +174,7 @@ def validate_requirement(requirement,models,prompt,root):
         if link.child not in objects or link.parent not in objects or objects[link.child].parent != link.parent:
             raise ValueError(f'{requirement.label}: liên kết bắt buộc không hợp lệ: {link.child} → {link.parent}')
     if any(o.keyframes for o in requirement.objects):raise ValueError('Chưa tạo animation trong bước chuẩn bị assets')
-    if sum(model_counts(requirement.objects).values())<requirement.count:
+    if not requirement.missing and sum(model_counts(requirement.objects).values())<requirement.count:
         raise ValueError(f'{requirement.label}: chưa chuẩn bị đủ số lượng {requirement.count}')
 
 

@@ -25,6 +25,44 @@ def glb(path):
 
 
 class AssetRecoveryTests(unittest.TestCase):
+    def test_partial_reuse_key_tracks_retained_geometry_pivots_rigs_and_links(self):
+        from copy import deepcopy
+        requirement=self.requirement.model_copy(deep=True)
+        requirement.objects=[Object(name='base',kind='empty'),
+                             Object(name='part',kind='model',asset='reference.glb',parent='base')]
+        key=recovery._reuse_key(self.draft,requirement,self.root)
+        for field,value in [('location',(0,0,2)),('asset_pivot',(0,.5,0))]:
+            changed=requirement.model_copy(deep=True)
+            setattr(changed.objects[1],field,value)
+            self.assertNotEqual(recovery._reuse_key(self.draft,changed,self.root),key)
+        from codex_blender.asset_preparation import ComponentLink
+        changed=deepcopy(requirement)
+        changed.required_links=[ComponentLink(child='part',parent='base')]
+        self.assertNotEqual(recovery._reuse_key(self.draft,changed,self.root),key)
+        from codex_blender.models import Rig
+        changed=deepcopy(requirement)
+        changed.rigs=[Rig(name='rig',root='base',bones=[{
+            'name':'arm','head':[0,0,0],'tail':[0,0,1],'objects':['part']}])]
+        self.assertNotEqual(recovery._reuse_key(self.draft,changed,self.root),key)
+        with (self.root/'reference.glb').open('ab') as stream:
+            stream.write(b'changed geometry')
+        self.assertNotEqual(recovery._reuse_key(self.draft,requirement,self.root),key)
+
+    def test_generation_context_keeps_partial_sources_and_named_recipe_dependencies(self):
+        self.context.stop()
+        from codex_blender.asset_generation import generation_context
+        requirement=self.requirement.model_copy(deep=True)
+        requirement.objects=[Object(name='old',kind='model',asset='retained.glb')]
+        requirement.missing='Reuse recipes/rig.json and add a shaft'
+        models=[{'path':name,'name':name} for name in ('retained.glb','part.glb','unrelated.glb')]
+        models.append({'path':'rig.glb','name':'Rig','assembly_recipe':'recipes/rig.json',
+                       'prepared_assembly':{'objects':[{'asset':'part.glb'}]}})
+        with patch('codex_blender.asset_context.select_models',return_value=[models[2]]), \
+             patch('codex_blender.asset_generation.inspect_reference',side_effect=lambda name,root:{'path':name}):
+            compact,details=generation_context(requirement,models,self.root)
+        self.assertTrue({'retained.glb','rig.glb','part.glb'}<={m['path'] for m in compact})
+        self.assertTrue({'retained.glb','rig.glb','part.glb'}<={m['path'] for m in details})
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

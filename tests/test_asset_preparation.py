@@ -26,6 +26,21 @@ def planner_result(value,validate,options):
 
 
 class AssetPreparationTests(unittest.TestCase):
+    def test_partial_assembly_keeps_valid_geometry_but_still_blocks_preflight(self):
+        from codex_blender.asset_preparation import preflight_assets
+        requirement=self.prepared.requirements[0]
+        requirement.missing='Add the missing drive shaft; retain the gear and housing.'
+        requirement.count=20
+        before=requirement.model_dump(mode='json')
+        validate_preparation(self.prepared,self.models,'Gear drive',self.root)
+        self.assertEqual(requirement.model_dump(mode='json'),before)
+        with self.assertRaisesRegex(ValueError,'chưa hoàn tất'):
+            preflight_assets(self.prepared,self.models,'Gear drive',self.root)
+        from codex_blender.asset_preparation import ComponentLink
+        requirement.required_links=[ComponentLink(child='gear',parent='absent')]
+        with self.assertRaises(ValueError):
+            validate_preparation(self.prepared,self.models,'Gear drive',self.root)
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)

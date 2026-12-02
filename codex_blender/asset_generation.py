@@ -21,6 +21,9 @@ whole asset, generate static decorations, or create color/size variants as new a
 rotation, scaling, visibility and particle motion do not require rigs or new geometry. If existing parts
 already support the action, return that existing assembly without newly generated primitive geometry.
 Add primitive geometry only for an indispensable missing component, not cosmetic improvement.
+requirement.objects, rigs and required_links may describe an incomplete existing assembly.
+Retain its working parts, model paths, local transforms, rig and pivots while completing missing.
+Replace an existing part only when the missing brief explicitly identifies that part as defective.
 Build ONLY the named requirement and its necessary internal parts. Do not build adjacent props, tables,
 pedestals, floors, backgrounds or other characters mentioned elsewhere: those have separate requirements.
 Repeated shapes are INSTANCES of one prototype. Reuse the same reference model path with recolor,
@@ -151,6 +154,25 @@ def generation_context(requirement,models,root):
     ranked=sorted(compact,key=score,reverse=True)
     core=[m for m in compact if any(k in m['path'] for k in ('core-cube.','core-sphere.','core-cylinder.','core-cone.'))]
     selected=list({m['path']:m for m in ranked[:8]+core[:4]}.values())
+    # Ranking must never hide geometry already present in the partial assembly,
+    # or an exact editable recipe requested in its missing brief.
+    required={obj.asset for obj in requirement.objects if obj.asset}
+    for model in models:
+        if model.get('assembly_recipe') and model['assembly_recipe'] in requirement.missing:
+            required.add(model['path'])
+    known={model['path']:model for model in models}
+    pending=list(required)
+    while pending:
+        model=known.get(pending.pop(),{})
+        for obj in model.get('prepared_assembly',{}).get('objects',[]):
+            name=obj.get('asset')
+            if name and name not in required:
+                required.add(name);pending.append(name)
+    selected=list({m['path']:m for m in [*(known[name] for name in sorted(required) if name in known),
+                                       *selected]}.values())
+    included={model['path'] for model in compact}
+    compact.extend({k:known[name][k] for k in ('path','name','dimensions','category','rigged') if k in known[name]}
+                   for name in sorted(required) if name in known and name not in included)
     details=[];budget=300_000
     def rounded(value):
         if isinstance(value,float):return round(value,5)

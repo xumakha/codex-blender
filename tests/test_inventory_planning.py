@@ -125,6 +125,36 @@ class InventoryPlanningTests(unittest.TestCase):
         self.assertEqual(sum(call['stage'] == 'assets' for call in planner.calls), 1)
         self.assertTrue((self.path / 'inventory-state.json').is_file())
 
+    def test_missing_repair_merges_valid_partial_rig_and_links_instead_of_deadlocking(self):
+        partial=copy.deepcopy(self.good)
+        partial['missing']='Add a shaft without replacing the valid drive.'
+        partial['required_links']=[{'child':'gear','parent':'drive_root'}]
+        for retain_root in (False, True):
+            with self.subTest(retain_root=retain_root):
+                (self.path/'inventory-state.json').unlink(missing_ok=True)
+                calls=[]
+                def respond(stage,model,task):
+                    calls.append(stage)
+                    if stage=='assets':
+                        return {'requirements':[partial],'constraints':[]}
+                    if stage=='assets-audit':
+                        return self.empty_audit()
+                    # Legacy responses omit all or some existing components.
+                    fixed=copy.deepcopy(partial)
+                    fixed.update(objects=partial['objects'][:1] if retain_root else [],
+                                 rigs=[],required_links=[])
+                    return {'fixes':[{'token':'r0001','requirement':fixed}]}
+                result=self.prepare(FakePlanner(respond),models=self.models*2)
+                self.assertEqual(result.requirements[0].model_dump(mode='json'),partial)
+                self.assertNotIn('assets-repair',calls)
+                self.assertEqual(calls.count('assets-expanded'),1)
+                # Pause/reopen keeps partial recipes without replaying planner work.
+                def no_planner(*args,**kwargs):
+                    self.fail('Validated inventory must survive resume')
+                resumed=self.prepare(no_planner,models=self.models*2)
+                self.assertEqual(resumed.model_dump(),result.model_dump())
+
+
     def test_partial_fixes_survive_interruption_and_resume_without_initial_or_audit_replay(self):
         left = self.requirement('left', 'left block')
         right = self.requirement('right', 'right block')

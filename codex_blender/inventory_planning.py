@@ -60,6 +60,8 @@ Keep a valid requirement ID, label and source unchanged unless validation explic
 Use constraint only for a nonphysical instruction/caption overlay incorrectly listed as an asset;
 never use it to discard required physical geometry. Explain the rule in the user's language.
 Repair only the reported defect. Preserve working model paths, transforms, pivots and rigs.
+Incomplete assemblies may retain objects, rigs and required_links together with a missing brief.
+Do not empty a valid partial assembly just to describe an absent component.
 Every requirement must remain a self-contained hierarchy. NEVER parent an object to a name
 in another requirement or copy a fake pivot to simulate that connection. For a semantic issue
 requiring attachment across requirements, use transfers: source_token, destination_token,
@@ -305,6 +307,19 @@ class InventorySession:
                 entry = by_token[fix.token]
                 if fix.requirement:
                     row = fix.requirement.model_dump(mode='json')
+                    old = entry['value']
+                    # A repair is a delta: omitted components of a validated partial
+                    # assembly stay local. Explicit conflicting edits still fail the
+                    # preservation checks below; semantic repairs follow their own path.
+                    if (isinstance(old, dict) and old.get('missing') and old.get('objects')
+                            and row['missing'] and not self._error(old)
+                            and not entry.get('issue')):
+                        for key in ('objects', 'rigs'):
+                            names = {item['name'] for item in row[key]}
+                            row[key].extend(deepcopy(item) for item in old.get(key, [])
+                                            if item['name'] not in names)
+                        row['required_links'].extend(deepcopy(link) for link in old.get('required_links', [])
+                                                     if link not in row['required_links'])
                     error = self._error(row)
                     if error:
                         raise ValueError(error)
