@@ -592,7 +592,9 @@ def encode_video(path, spec, root, *, source_video=None, output=None):
         graph += [''.join(f'[m{i}]' for i in range(len(tracks)))+f'amix=inputs={len(tracks)}:duration=longest:normalize=0[m]']
     if voice and music:
         if spec.get("duck_music", True):
-            graph += ["[v]asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.003:ratio=12:attack=5:release=450:makeup=1[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]"]
+            # The sidechain must continue as silence after the last cue. Otherwise
+            # FFmpeg ends the ducked music at the voice stream's EOF.
+            graph += [f"[v]apad,atrim=duration={duration},asplit=2[vout][side]", "[m][side]sidechaincompress=threshold=0.003:ratio=12:attack=5:release=450:makeup=1[ducked]", "[vout][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:latency=1[a]"]
         else:
             graph += ["[v][m]amix=inputs=2:normalize=0,alimiter=limit=0.95:latency=1[a]"]
     elif voice:
