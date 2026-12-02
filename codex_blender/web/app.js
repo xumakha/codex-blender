@@ -19,7 +19,7 @@ const safe = fn => async (...args) => { try {await fn(...args);} catch(error) {t
 const fixedAudio={voice_volume:1.3,music_volume:0.03};
 const numeric=['max-repair-attempts','fps','samples','rate','voice-volume','music-volume'];
 const generationFields=['generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
-const fields=[...generationFields,'title','prompt','fps','samples','voice-id','voice-file','narration','rate','music','duck-music','subtitles'];
+const fields=[...generationFields,'renderer','title','prompt','fps','samples','voice-id','voice-file','narration','rate','music','duck-music','subtitles'];
 function key(id){return id.replaceAll('-','_');}
 function markDirty(){ S.dirty=true; $('save-state').textContent='Chưa lưu'; renderAssetPreparation(); }
 function dimensions(){
@@ -219,7 +219,7 @@ function updateProjectStatus(){
   $('pause-render').textContent=working==='paused'?'Tiếp tục':working==='pausing'?'Đang chờ tạm dừng…':'Tạm dừng toàn bộ';
   const descriptions={planning:'Đang đọc kịch bản, ảnh tham khảo và chọn tài nguyên phù hợp.',preparing_audio:'Dịch vụ giọng đọc online đang xử lý phần thuyết minh.',exporting:'Tạo GLB và ảnh thumbnail trong thư viện cố định.',rendering:'Bạn có thể chuyển sang thư viện; render tiếp tục chạy trên máy.',queued:'Tác vụ chạy nền. Tiến độ sẽ tự cập nhật.',encoding:'Ghép voice, nhạc nền và phụ đề theo cấu hình đã chọn.',completed:'Kết quả được lưu trên máy và có thể tải về bên dưới.'};
   Object.assign(descriptions,{pausing:'Đang lưu bước hiện tại trước khi dừng. Yêu cầu AI đã gửi vẫn có thể dùng token; tool sẽ không bắt đầu bước tiếp theo.',paused:'Tiến độ đã lưu. Bấm Tiếp tục để xử lý bước đang dở. Các bước đã xong được giữ lại.'});
-  $('status-detail').textContent=(!p.pause_requested&&p.state==='planning'?p.planning_detail:null)||descriptions[working]||'';
+  $('status-detail').textContent=(!p.pause_requested&&['planning','preparing_audio'].includes(p.state)?p.planning_detail:null)||descriptions[working]||'';
   const planner=p.planner_current,usage=p.planner_usage;
   $('planner-info').hidden=!planner;
   if(planner){

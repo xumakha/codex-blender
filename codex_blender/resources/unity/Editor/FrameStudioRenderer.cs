@@ -1,0 +1,401 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using UnityEngine.SceneManagement;
+
+namespace FrameStudio.Editor
+{
+    // Only validated JSON data is consumed. No source evaluation, generated
+    // scripts, shell execution, or changes to the user's original scene.
+    [InitializeOnLoad]
+    public static class FrameStudioRenderer
+    {
+        const string Scenes = "Assets/FrameStudio/Scenes";
+        static string Project => Directory.GetParent(Application.dataPath).FullName;
+        static string Inbox => Path.Combine(Project, "FrameStudioJobs");
+        static readonly HashSet<string> seen = new HashSet<string>();
+        static JObject request, packet;
+        static string output, token;
+        static int frame, currentShot = -1, reviewIndex;
+        static Scene scene, previousScene;
+        static FrameStudioTimeline timeline;
+        static RenderTexture texture;
+        static Texture2D pixels;
+        static readonly List<Tuple<int, float, string>> reviews = new List<Tuple<int, float, string>>();
+        static double nextPoll, started;
+        static bool busy;
+
+        static FrameStudioRenderer() { EditorApplication.update += Tick; }
+
+        static bool Inside(string path, string root)
+        {
+            return Path.GetFullPath(path).StartsWith(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar)
+                + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static void Tick()
+        {
+            if (busy || EditorApplication.isCompiling || EditorApplication.isUpdating || EditorApplication.isPlaying) return;
+            busy = true;
+            try
+            {
+                if (request == null)
+                {
+                    if (EditorApplication.timeSinceStartup < nextPoll) return;
+                    nextPoll = EditorApplication.timeSinceStartup + .5;
+                    if (!Directory.Exists(Inbox)) return;
+                    foreach (var path in Directory.GetFiles(Inbox, "request.json", SearchOption.AllDirectories).OrderBy(p => p))
+                    {
+                        JObject candidate;
+                        try { candidate = JObject.Parse(File.ReadAllText(path)); } catch { continue; }
+                        var candidateToken = (string)candidate["token"];
+                        if (string.IsNullOrEmpty(candidateToken) || seen.Contains(candidateToken)) continue;
+                        seen.Add(candidateToken);
+                        Begin(candidate);
+                        break;
+                    }
+                }
+                if (request != null) Step();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception);
+                if (output != null) Status("failed", exception.ToString());
+                Finish();
+            }
+            finally { busy = false; }
+        }
+
+        static void Begin(JObject value)
+        {
+            // Files may have been synchronized while the Editor was unfocused.
+            // Complete asset import before trying to load any model prefabs.
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            var config = JObject.Parse(File.ReadAllText(Path.Combine(Project, "FrameStudioJobs/bridge-config.json")));
+            string destination = Path.GetFullPath((string)value["output_directory"]);
+            if (!Inside(destination, (string)config["output_root"])) throw new InvalidOperationException("Output outside configured Frame Studio directory");
+            if (!Regex.IsMatch(Path.GetFileName(destination), "^[0-9a-f]{32}$")) throw new InvalidOperationException("Invalid Frame Studio job ID");
+            output = destination;
+            token = (string)value["token"];
+            var statusPath = Path.Combine(output, "unity-status.json");
+            if (File.Exists(statusPath))
+            {
+                try
+                {
+                    var prior = JObject.Parse(File.ReadAllText(statusPath));
+                    if ((string)prior["token"] == token && new[] { "completed", "failed", "cancelled" }.Contains((string)prior["state"])) { output = null; return; }
+                }
+                catch (JsonException) { }
+            }
+            packet = JObject.Parse(File.ReadAllText(Path.Combine(output, "unity-scene.json")));
+            request = value;
+            previousScene = SceneManager.GetActiveScene();
+            currentShot = -1; frame = 0; reviewIndex = 0;
+            started = EditorApplication.timeSinceStartup;
+            Application.runInBackground = true;
+            int width = (int)packet["width"], height = (int)packet["height"];
+            texture = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            texture.antiAliasing = 4;
+            texture.Create();
+            pixels = new Texture2D(width, height, TextureFormat.RGB24, false);
+            Directory.CreateDirectory(Path.Combine(output, "frames"));
+            Directory.CreateDirectory(Path.Combine(output, "review"));
+            reviews.Clear();
+            for (int i = 0; i < ((JArray)packet["shots"]).Count; i++)
+            {
+                float duration = (float)packet["shots"][i]["duration"];
+                foreach (float fraction in new[] { 0f, .25f, .5f, .75f, .99f })
+                    reviews.Add(Tuple.Create(i, duration * fraction,
+                        Path.Combine(output, "review", $"shot_{i + 1:00}_{fraction:0.00}.png")));
+            }
+            Status("rendering");
+            Debug.Log("Frame Studio Unity render started: " + output);
+        }
+
+        static bool CompletePng(string path)
+        {
+            if (!File.Exists(path)) return false;
+            try
+            {
+                using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (stream.Length < 32 || stream.ReadByte() != 137 || stream.ReadByte() != 80) return false;
+                    stream.Seek(-8, SeekOrigin.End);
+                    return stream.ReadByte() == 73 && stream.ReadByte() == 69 && stream.ReadByte() == 78 && stream.ReadByte() == 68;
+                }
+            }
+            catch (IOException) { return false; }
+        }
+
+        static void Step()
+        {
+            if (File.Exists(Path.Combine(output, ".cancelled"))) { Status("cancelled"); Finish(); return; }
+            var paused = Path.Combine(output, ".paused");
+            if (File.Exists(Path.Combine(output, ".pause-requested")))
+            {
+                if (!File.Exists(paused)) File.WriteAllText(paused, "Unity render paused");
+                return;
+            }
+            if (File.Exists(paused)) File.Delete(paused);
+            if ((string)request["mode"] == "preview")
+            {
+                if (reviewIndex >= reviews.Count) { Status("completed"); Finish(); return; }
+                var item = reviews[reviewIndex];
+                BuildShot(item.Item1);
+                if (!CompletePng(item.Item3)) Capture(item.Item2, item.Item3);
+                if (reviewIndex == 0) File.Copy(item.Item3, Path.Combine(output, "preview.png"), true);
+                reviewIndex++;
+                Status("rendering");
+                return;
+            }
+            int total = (int)packet["frames_total"];
+            while (frame < total && CompletePng(Path.Combine(output, "frames", $"frame_{frame + 1:0000}.png"))) frame++;
+            if (frame >= total)
+            {
+                if (!CompletePng(Path.Combine(output, "preview.png")))
+                    File.Copy(Path.Combine(output, "frames/frame_0001.png"), Path.Combine(output, "preview.png"), true);
+                Status("completed"); Finish(); return;
+            }
+            var shots = (JArray)packet["shots"];
+            int shotIndex = 0;
+            for (int i = 0; i < shots.Count; i++)
+                if ((int)shots[i]["start_frame"] <= frame) shotIndex = i;
+            BuildShot(shotIndex);
+            float at = (frame - (int)shots[shotIndex]["start_frame"]) / (float)packet["fps"];
+            Capture(at, Path.Combine(output, "frames", $"frame_{frame + 1:0000}.png"));
+            if (frame == 0) File.Copy(Path.Combine(output, "frames/frame_0001.png"), Path.Combine(output, "preview.png"), true);
+            frame++;
+            if (frame % 10 == 0) Status("rendering");
+        }
+
+        static Transform Find(Transform root, string name, string rig = null)
+        {
+            if (!string.IsNullOrEmpty(rig))
+            {
+                root = root.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == rig);
+                if (!root) throw new InvalidOperationException("Missing armature: " + rig);
+            }
+            var candidates = root.GetComponentsInChildren<Transform>(true).Where(t => t.name == name).ToList();
+            var target = string.IsNullOrEmpty(rig)
+                ? candidates.FirstOrDefault(t => t.GetComponentsInChildren<Renderer>(true).Length > 0) ?? candidates.FirstOrDefault()
+                : candidates.FirstOrDefault();
+            if (!target) throw new InvalidOperationException("Missing asset node: " + name + " / " + rig + " available: " + string.Join(", ", root.GetComponentsInChildren<Transform>(true).Select(t => t.name)));
+            return target;
+        }
+
+        static FrameStudioTimeline.Binding Binding(Transform target, JObject data, bool delta)
+        {
+            return new FrameStudioTimeline.Binding { target = target, dataJson = data.ToString(Formatting.None),
+                delta = delta, restPosition = target.localPosition, restRotation = target.localRotation,
+                restScale = target.localScale };
+        }
+
+        static void BuildShot(int index)
+        {
+            if (currentShot == index) return;
+            if (scene.IsValid()) EditorSceneManager.CloseScene(scene, true);
+            scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            SceneManager.SetActiveScene(scene);
+            currentShot = index;
+            var shot = (JObject)packet["shots"][index];
+            var root = new GameObject("Frame Studio — " + (string)shot["title"]);
+            timeline = root.AddComponent<FrameStudioTimeline>();
+            timeline.duration = (float)shot["duration"];
+            timeline.cameraJson = shot["camera"].ToString(Formatting.None);
+            var objects = new Dictionary<string, Transform>();
+            foreach (JObject item in shot["objects"])
+            {
+                string name = (string)item["name"];
+                var wrapper = new GameObject(name).transform;
+                wrapper.SetParent(root.transform, false);
+                objects[name] = wrapper;
+                string kind = (string)item["kind"];
+                if (kind == "model")
+                {
+                    string asset = (string)item["unity_asset"];
+                    if (!asset.StartsWith("Assets/FrameStudio/Library/", StringComparison.Ordinal)) throw new InvalidOperationException("Model outside Unity asset library");
+                    var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(asset);
+                    if (!prefab) throw new InvalidOperationException("Unity model has not imported: " + asset);
+                    var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
+                    // Unity renames the main imported object to the filename.
+                    if (item["import_root_name"]?.Type == JTokenType.String)
+                        instance.name = (string)item["import_root_name"];
+                    instance.transform.SetParent(wrapper, false);
+                    foreach (var animator in instance.GetComponentsInChildren<Animator>(true)) animator.enabled = false;
+                    foreach (var animation in instance.GetComponentsInChildren<Animation>(true)) animation.enabled = false;
+                    foreach (var skin in instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    {
+                        skin.updateWhenOffscreen = true;
+                        skin.forceMatrixRecalculationPerRender = true;
+                    }
+                    var metadata = item["assembly_metadata"] as JObject;
+                    if (metadata?["node_defaults"] is JObject defaults)
+                        foreach (var property in defaults.Properties())
+                        {
+                            var target = Find(instance.transform, property.Name);
+                            var data = (JObject)property.Value.DeepClone();
+                            data["location"] = new JArray(0, 0, 0); data["rotation"] = new JArray(0, 0, 0);
+                            data["scale"] = new JArray(1, 1, 1); data["keyframes"] = new JArray();
+                            timeline.bindings.Add(Binding(target, data, true));
+                        }
+                }
+                else if (kind == "text")
+                {
+                    var text = wrapper.gameObject.AddComponent<TextMesh>();
+                    text.text = (string)item["text"]; text.anchor = TextAnchor.MiddleCenter;
+                    text.alignment = TextAlignment.Center; text.fontSize = 100; text.characterSize = .08f;
+                    text.color = FrameStudioTimeline.ColorValue((string)item["color"]);
+                    if (packet["font"]?.Type == JTokenType.String)
+                    {
+                        text.font = AssetDatabase.LoadAssetAtPath<Font>("Assets/FrameStudio/Library/" + (string)packet["font"]);
+                        if (text.font) wrapper.GetComponent<MeshRenderer>().sharedMaterial = text.font.material;
+                    }
+                }
+                else if (kind != "empty") throw new InvalidOperationException("Bake geometry into a Blender asset first: " + kind);
+                timeline.bindings.Add(Binding(wrapper, item, false));
+            }
+            foreach (JObject item in shot["objects"])
+                if (item["parent"]?.Type == JTokenType.String)
+                    objects[(string)item["name"]].SetParent(objects[(string)item["parent"]], false);
+            foreach (JObject track in (JArray)shot["node_tracks"] ?? new JArray())
+            {
+                string objectName = (string)track["object"], node = (string)track["node"], rig = (string)track["rig"];
+                var target = Find(objects[objectName], node, rig);
+                var binding = timeline.bindings.FirstOrDefault(b => b.target == target && b.delta);
+                if (binding == null)
+                {
+                    binding = Binding(target, new JObject { ["location"] = new JArray(0, 0, 0),
+                        ["rotation"] = new JArray(0, 0, 0), ["scale"] = new JArray(1, 1, 1),
+                        ["visible"] = target.gameObject.activeSelf, ["opacity"] = 1 }, true);
+                    timeline.bindings.Add(binding);
+                }
+                var data = JObject.Parse(binding.dataJson); data["keyframes"] = track["keyframes"].DeepClone();
+                binding.dataJson = data.ToString(Formatting.None);
+                var item = shot["objects"].First(o => (string)o["name"] == objectName);
+                var axes = item["assembly_metadata"]?["bone_axes"]?[rig + "/" + node] as JArray;
+                if (!string.IsNullOrEmpty(rig))
+                {
+                    if (axes == null) throw new InvalidOperationException("No calibrated axes for joint " + rig + "/" + node);
+                    binding.calibrated = true;
+                    binding.axisX = FrameStudioTimeline.Vector(axes[0], Vector3.right);
+                    binding.axisY = FrameStudioTimeline.Vector(axes[1], Vector3.up);
+                    binding.axisZ = FrameStudioTimeline.Vector(axes[2], Vector3.forward);
+                }
+            }
+            var cameraObject = new GameObject("Frame Studio Camera"); cameraObject.transform.SetParent(root.transform, false);
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.enabled = false; camera.scene = scene;
+            camera.aspect = (float)packet["width"] / (float)packet["height"];
+            camera.nearClipPlane = .05f; camera.farClipPlane = 2000;
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = FrameStudioTimeline.ColorValue((string)shot["background"]);
+            camera.GetUniversalAdditionalCameraData().renderPostProcessing = false;
+            timeline.sceneCamera = camera;
+            RenderSettings.ambientMode = AmbientMode.Flat;
+            RenderSettings.ambientLight = Color.white * Mathf.Clamp((float)shot["ambient"], .05f, 2);
+            RenderSettings.skybox = null;
+            int lightIndex = 0;
+            foreach (JObject item in shot["lights"])
+            {
+                var lightObject = new GameObject("Frame Studio Light " + lightIndex);
+                lightObject.transform.SetParent(root.transform, false);
+                lightObject.transform.position = FrameStudioTimeline.Position(FrameStudioTimeline.Vector(item["location"], Vector3.one));
+                var light = lightObject.AddComponent<Light>();
+                light.type = lightIndex == 0 ? LightType.Directional : LightType.Point;
+                lightObject.transform.LookAt(Vector3.zero);
+                light.color = FrameStudioTimeline.ColorValue((string)item["color"]);
+                light.intensity = Mathf.Clamp((float)item["energy"] / 1200, .05f, 8);
+                light.range = 60;
+                light.shadows = lightIndex == 0 ? LightShadows.Soft : LightShadows.None;
+                lightIndex++;
+            }
+            timeline.Sample(0);
+            string directory = Scenes + "/" + Path.GetFileName(output);
+            Directory.CreateDirectory(Path.Combine(Project, directory));
+            string scenePath = directory + $"/Shot_{index + 1:00}.unity";
+            EditorSceneManager.SaveScene(scene, scenePath);
+            File.WriteAllText(Path.Combine(output, $"unity-shot-{index + 1:00}.json"),
+                new JObject { ["scene_path"] = scenePath, ["title"] = shot["title"],
+                    ["instances"] = objects.Count, ["node_tracks"] = ((JArray)shot["node_tracks"] ?? new JArray()).Count }.ToString());
+        }
+
+        static void Capture(float at, string path)
+        {
+            timeline.Sample(at);
+            var renderRequest = new UniversalRenderPipeline.SingleCameraRequest { destination = texture };
+            if (!RenderPipeline.SupportsRenderRequest(timeline.sceneCamera, renderRequest))
+                throw new InvalidOperationException("The active Unity render pipeline does not support URP camera rendering");
+            RenderPipeline.SubmitRenderRequest(timeline.sceneCamera, renderRequest);
+            if ((string)request["mode"] == "preview")
+            {
+                var measurements = new JArray();
+                foreach (var binding in timeline.bindings.Where(b => !b.delta))
+                {
+                    var renderers = binding.target.GetComponentsInChildren<Renderer>().Where(r => r.enabled).ToArray();
+                    if (renderers.Length == 0) continue;
+                    var bounds = renderers[0].bounds;
+                    foreach (var renderer in renderers.Skip(1)) bounds.Encapsulate(renderer.bounds);
+                    var points = new List<Vector3>();
+                    foreach (int x in new[] { -1, 1 }) foreach (int y in new[] { -1, 1 }) foreach (int z in new[] { -1, 1 })
+                        points.Add(timeline.sceneCamera.WorldToViewportPoint(bounds.center + Vector3.Scale(bounds.extents, new Vector3(x,y,z))));
+                    measurements.Add(new JObject { ["name"] = binding.target.name,
+                        ["screen_rect"] = new JArray(points.Min(p => p.x), points.Min(p => p.y), points.Max(p => p.x), points.Max(p => p.y)),
+                        ["nearest_depth"] = points.Min(p => p.z),
+                        ["position"] = new JArray(binding.target.position.x, binding.target.position.y, binding.target.position.z) });
+                }
+                File.WriteAllText(path + ".pose.json", new JObject {
+                    ["time"] = at, ["measurement_coordinates"] = "Unity world; screen rect viewport 0..1; bounding overlap is advisory",
+                    ["objects"] = measurements,
+                    ["joints"] = new JArray(timeline.bindings.Where(b => b.calibrated).Select(b =>
+                        new JObject { ["name"] = b.target.name,
+                            ["position"] = new JArray(b.target.position.x,b.target.position.y,b.target.position.z),
+                            ["rotation"] = new JArray(b.target.localRotation.x,b.target.localRotation.y,b.target.localRotation.z,b.target.localRotation.w) }))
+                }.ToString(Formatting.None));
+            }
+            var old = RenderTexture.active;
+            try
+            {
+                RenderTexture.active = texture;
+                pixels.ReadPixels(new Rect(0, 0, texture.width, texture.height), 0, 0, false);
+                pixels.Apply(false);
+                byte[] png = pixels.EncodeToPNG();
+                string temporary = path + ".partial";
+                File.WriteAllBytes(temporary, png);
+                if (File.Exists(path)) File.Delete(path); // Only an incomplete generated frame is replaced.
+                File.Move(temporary, path);
+            }
+            finally { RenderTexture.active = old; }
+        }
+
+        static void Status(string state, string error = null)
+        {
+            if (output == null) return;
+            File.WriteAllText(Path.Combine(output, "unity-status.json"), new JObject {
+                ["state"] = state, ["token"] = token, ["frames_rendered"] = frame,
+                ["reviews_rendered"] = reviewIndex, ["shot"] = currentShot + 1,
+                ["error"] = error, ["elapsed_seconds"] = EditorApplication.timeSinceStartup - started,
+                ["heartbeat_unix_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }.ToString());
+        }
+
+        static void Finish()
+        {
+            if (scene.IsValid()) EditorSceneManager.CloseScene(scene, true);
+            if (previousScene.IsValid() && previousScene.isLoaded) SceneManager.SetActiveScene(previousScene);
+            if (texture) { texture.Release(); UnityEngine.Object.DestroyImmediate(texture); }
+            if (pixels) UnityEngine.Object.DestroyImmediate(pixels);
+            request = null; packet = null; output = null; texture = null; pixels = null; timeline = null;
+            scene = default(Scene);
+            currentShot = -1;
+            AssetDatabase.Refresh();
+        }
+    }
+}

@@ -16,4 +16,4 @@ codex-blender = "codex_blender.cli:main"
 include = ["codex_blender*"]
 
 [tool.setuptools.package-data]
-codex_blender = ["web/*", "local_video_prompt.txt", "resources/fonts/*.ttf", "resources/fonts/*.txt"]
+codex_blender = ["web/*", "local_video_prompt.txt", "resources/fonts/*.ttf", "resources/fonts/*.txt", "resources/unity/Editor/*.cs", "resources/unity/Runtime/*.cs"]

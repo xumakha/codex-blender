@@ -6,7 +6,14 @@ from .models import SceneSpec
 from .jobs import submit, status, job_path
 from .library import catalog
 
-INSTRUCTIONS = """You direct Blender videos from the user's prompt and supplied content.
+INSTRUCTIONS = """For prompt-based videos prefer create_project_video, then poll project_video_status.
+The prepared workflow defaults to reusable Blender assets -> Unity scene construction, animation
+and rendering. Unity Editor must be open. The pipeline renders actual review frames, checks staging,
+contact and motion, repairs failed shots and blocks full video output on unresolved critical issues.
+It retains saved voice/music/caption settings and cached assets/approved scenes. Return artifact paths
+only after the project and video job complete. Report remaining quality failures honestly.
+The tools below also retain the legacy low-level Blender SceneSpec workflow for explicit Blender work.
+You direct Blender videos from the user's prompt and supplied content.
 First call blender_info and list_assets. Convert the user's intent to a SceneSpec using
 scene_schema. Preserve supplied wording and use assets only from list_assets. Report
 limitations honestly: this renderer supports primitives, extruded text, image planes,
@@ -58,7 +65,45 @@ def create_video(scene: SceneSpec, mode: Literal["preview", "video"] = "preview"
     executes objects/keyframes, not free-form text. Preview mode returns PNG + .blend;
     video mode also encodes H.264 MP4 with optional audio. No API key is required here.
     """
+    if scene.renderer == 'unity' and mode == 'video':
+        raise ValueError('Video Unity cần kiểm tra bố cục và diễn hoạt. Dùng create_project_video hoặc xuất qua Studio.')
     return submit(scene, mode)
+
+
+@mcp.tool()
+def create_project_video(prompt: str, title: str = 'Video mới',
+                         mode: Literal['preview','video'] = 'video',
+                         renderer: Literal['unity','blender'] | None = None,
+                         references: list[str] | None = None) -> dict:
+    """Create a persistent project through the prepared asset and visual quality workflow.
+
+    Uses saved video/voice settings and renderer default (Unity for new prepared videos).
+    Blender creates missing reusable assets; Unity places, animates and renders them.
+    Quality reviews use actual frames and may consume Codex quota. Poll project_video_status.
+    """
+    from .preferences import new_draft
+    from . import studio
+    values = {'prompt':prompt,'title':title,'generation_workflow':'prepared'}
+    if renderer is not None:
+        values['renderer'] = renderer
+    if references is not None:
+        values['references'] = references
+    draft = new_draft(values)
+    if draft.asset_generation_mode == 'full_ai' and draft.renderer == 'unity':
+        draft.asset_generation_mode = 'auto'
+    project = studio.create_project(draft)
+    started = studio.start_plan(project['id'],auto_render=True,render_mode=mode)
+    return {'project_id':project['id'],'state':started['state'],'renderer':draft.renderer,
+            'next':'Poll project_video_status; Unity Editor must remain open for Unity rendering.'}
+
+
+@mcp.tool()
+def project_video_status(project_id: str) -> dict:
+    """Read prepared video progress, visual quality issues and final artifact paths."""
+    from .studio import read_project
+    project = read_project(project_id)
+    return {key:project.get(key) for key in ('id','state','error','planning_detail','progress',
+        'progress_stage','unity_quality','current_job','job','pause_requested')}
 
 
 @mcp.tool()
@@ -88,7 +133,13 @@ def video_job_log(job_id: str) -> str:
 
 
 def main():
-    mcp.run(transport="stdio")
+    from .unity_sync import start_background
+    sync_stop = start_background()
+    try:
+        mcp.run(transport="stdio")
+    finally:
+        if sync_stop:
+            sync_stop.set()
 
 
 if __name__ == "__main__":

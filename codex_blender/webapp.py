@@ -333,7 +333,7 @@ async def history(request):
 async def import_job(request):
     jid=(await request.json())["job_id"]
     scene=SceneSpec.model_validate_json((job_path(jid)/"scene.json").read_text(encoding="utf-8"))
-    project=studio.create_project(studio.Draft(title=scene.title, prompt=scene.prompt,script=scene.content,
+    project=studio.create_project(studio.Draft(renderer=scene.renderer,title=scene.title, prompt=scene.prompt,script=scene.content,
         duration=scene.duration,fps=scene.fps,width=scene.width,height=scene.height,scene=scene,font=scene.font,
         music=scene.music or scene.audio,voice_mode="upload" if scene.voice_audio else "none",voice_file=scene.voice_audio))
     return JSONResponse(studio.save_project(project["id"],current_job=jid,jobs=[jid]))
@@ -412,7 +412,13 @@ app.add_middleware(TrustedHostMiddleware,allowed_hosts=["localhost","127.0.0.1",
 
 def main(port=8765):
     import uvicorn
-    uvicorn.run(app,host="127.0.0.1",port=port)
+    from .unity_sync import start_background
+    sync_stop = start_background()
+    try:
+        uvicorn.run(app,host="127.0.0.1",port=port)
+    finally:
+        if sync_stop:
+            sync_stop.set()
 
 
 if __name__=="__main__":

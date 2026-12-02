@@ -15,6 +15,29 @@ from codex_blender import jobs
 
 
 class BridgeTests(unittest.TestCase):
+    def test_mcp_unity_video_uses_quality_pipeline_and_keeps_blender_compatibility(self):
+        from codex_blender import server
+        scene=SceneSpec(renderer='unity',objects=[{'name':'group','kind':'empty'}])
+        with patch.object(server,'submit') as submit:
+            with self.assertRaisesRegex(ValueError,'create_project_video'):
+                server.create_video(scene,'video')
+            submit.assert_not_called()
+            scene.renderer='blender'
+            server.create_video(scene,'video')
+            submit.assert_called_once_with(scene,'video')
+
+    def test_mcp_prompt_video_starts_persistent_prepared_project_with_saved_settings(self):
+        from codex_blender import server,studio
+        draft=studio.Draft(renderer='unity',voice_mode='none')
+        with patch('codex_blender.preferences.new_draft',return_value=draft), \
+             patch('codex_blender.studio.create_project',return_value={'id':'a'*32}), \
+             patch('codex_blender.studio.start_plan',return_value={'state':'planning'}) as plan:
+            result=server.create_project_video('A moving machine')
+            self.assertEqual(result['renderer'],'unity')
+            self.assertEqual(result['project_id'],'a'*32)
+            self.assertEqual(draft.voice_mode,'none')
+            plan.assert_called_once_with('a'*32,auto_render=True,render_mode='video')
+
     def test_example_and_invalid_timeline(self):
         raw = json.loads(Path("examples/product.json").read_text(encoding="utf-8"))
         self.assertEqual(SceneSpec.model_validate(raw).fps, 24)
@@ -100,6 +123,8 @@ class BridgeTests(unittest.TestCase):
                     result = await session.list_tools()
                     names = {t.name for t in result.tools}
                     self.assertIn("create_video", names)
+                    self.assertIn("create_project_video", names)
+                    self.assertIn("project_video_status", names)
                     self.assertIn("video_preview", names)
                     info = await session.call_tool("blender_info", {})
                     self.assertFalse(info.isError)

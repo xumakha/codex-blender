@@ -28,6 +28,7 @@ LOCK = threading.RLock()
 
 
 class Draft(Model):
+    renderer: Literal['blender', 'unity'] = 'blender'
     title: str = Field(default="Video mới", max_length=200)
     prompt: str = Field(default="", max_length=1000000)
     script: str = Field(default="", max_length=50000)
@@ -125,7 +126,9 @@ def save_project(pid, **values):
 
 
 def create_project(draft=None):
-    draft = draft or Draft()
+    if draft is None:
+        from .preferences import new_draft
+        draft = new_draft()
     if draft.scene and draft.title == draft.scene.title:
         draft.title = topic_name(draft.scene.title, draft.scene.project_name)
         draft.scene.project_name = draft.title
@@ -245,6 +248,11 @@ def planner_mcp_overrides(model_id=None, reasoning_effort=None):
 
 def plan_scene(pid, draft, root, auto_render=False, render_mode="video"):
     try:
+        if draft.renderer == 'unity' and (draft.generation_workflow != 'prepared' or draft.asset_generation_mode == 'full_ai'):
+            raise ValueError('Unity hiện dùng luồng chuẩn bị asset: chọn Quy trình có assets và chế độ Tự động hoặc Ưu tiên thư viện.')
+        if draft.renderer == 'unity':
+            from .unity_backend import project_directory
+            project_directory()
         if draft.generation_workflow == 'local':
             from .local_video import plan_project as compiler
         else:
@@ -301,6 +309,8 @@ def resume_process(pid):
     ensure_idle(project)
     if project['state'] != 'error':
         raise ValueError('Tác vụ này không có tiến trình bị dừng.')
+    if pending := project.get('pending_unity_video'):
+        return render_project(pid,pending['mode'])
     options = project.get('resume_options',{})
     if project.get('interrupted_stage') == 'exporting' and project.get('resume_export'):
         export=project['resume_export']
@@ -325,6 +335,7 @@ def scene_for_render(draft):
         raise ValueError("Hãy tạo cảnh bằng AI hoặc nạp cảnh mẫu trước")
     from .sounddesign import voice_and_music
     scene = voice_and_music(draft.scene.model_copy(deep=True), draft.music, draft.music_volume)
+    scene.renderer = draft.renderer
     scene.project_name = (topic_name(scene.title, scene.project_name) if draft.title == 'Video mới'
                           else topic_name(draft.title))
     scene.cache_reusable_assets = draft.cache_reusable_assets and bool(draft.prompt.strip())
@@ -373,14 +384,15 @@ def render_project(pid, mode):
         draft = Draft.model_validate(project["draft"])
         if mode == 'video':
             validate_voice_input(draft)
-        if draft.prompt.strip() and (not draft.scene or draft.source_signature != signature(draft)):
+        if draft.prompt.strip() and (not draft.scene or draft.source_signature != signature(draft)
+                                     or draft.scene.renderer != draft.renderer):
             return start_plan(pid, auto_render=True, render_mode=mode)
         scene = scene_for_render(draft)
         root = assets_dir()
         if draft.prompt.strip() and draft.generation_workflow == 'prepared' and draft.asset_generation_mode != 'full_ai' and not (project.get('asset_preparation') or {}).get('ready'):
             return start_plan(pid, auto_render=True, render_mode=mode)
         preparation=project.get('asset_preparation')
-        if preparation:
+        if preparation and scene.renderer != 'unity':
             from .asset_preparation import check_scene_assets
             check_scene_assets(scene,root,preparation)
         else:
@@ -392,8 +404,11 @@ def render_project(pid, mode):
             save_project(pid, draft=draft.model_dump(mode='json'))
         timed_voice = scene.audio_mode != 'music_only' and scene.speech_enabled and any(shot.narration for shot in scene.shots)
         sound_design = scene.effects or scene.music_cues or scene.music_style != 'none'
-        if mode == "video" and (timed_voice or sound_design or draft.voice_mode == "tts"):
+        if mode == "video" and (scene.renderer == 'unity' or timed_voice or sound_design or draft.voice_mode == "tts"):
             save_project(pid, state="preparing_audio", error=None)
+            if scene.renderer == 'unity':
+                save_project(pid,pending_unity_video={'mode':mode},
+                    resume_options={**project.get('resume_options',{}),'render_mode':mode})
             POOL.submit(prepare_and_render, pid, draft, scene, root, mode)
         else:
             job = submit(scene, mode, root, project_name=scene.project_name, project_id=pid)
@@ -431,6 +446,19 @@ def prepare_and_render(pid, draft, scene, root, mode):
         from .sounddesign import prepare_sound
         prepare_sound(scene, root)
         checkpoint(pid)
+        if scene.renderer == 'unity' and mode == 'video':
+            from .unity_quality import review_scene
+            from .unity_assets import prepare
+            from .asset_preparation import AssetPreparation
+            latest = read_project(pid)
+            prepared = latest.get('asset_preparation') or {}
+            if not prepared.get('requirements'):
+                raise ValueError('Unity cần asset đã chuẩn bị để kiểm tra bố cục và diễn hoạt trước khi xuất video')
+            preparation = AssetPreparation.model_validate({key:prepared[key] for key in ('requirements','constraints')})
+            catalog = prepare(preparation.requirements,root,project_path(pid)/'unity-preparation')
+            scene = review_scene(pid,draft,scene,catalog,root)
+            from .unity_quality import layouts_from_scene
+            write_json(project_path(pid)/'unity-layout.json',layouts_from_scene(scene,catalog).model_dump(mode='json'))
         job = submit(scene, mode, root, project_name=scene.project_name or draft.title, project_id=pid)
         progress(pid,'audio',1,1)
         latest = read_project(pid)
@@ -439,11 +467,12 @@ def prepare_and_render(pid, draft, scene, root, mode):
         latest_draft.duration = scene.duration
         latest_draft.source_signature = signature(latest_draft)
         save_project(pid, draft=latest_draft.model_dump(mode='json'))
-        save_project(pid, current_job=job["id"], jobs=latest["jobs"]+[job["id"]], state="ready", error=None)
+        save_project(pid, current_job=job["id"], jobs=latest["jobs"]+[job["id"]], state="ready", error=None,
+                     quality_job=None,planning_detail=None,pending_unity_video=None)
     except ProcessPaused:
         pass
     except Exception as exc:
-        save_project(pid, state="error", pause_requested=False,error="Chưa tạo được âm thanh đúng timeline: "+str(exc))
+        save_project(pid, state="error", pause_requested=False,error="Chưa hoàn tất chuẩn bị video: "+str(exc))
 
 
 def control_render(pid, action):
@@ -466,6 +495,8 @@ def retry_render(pid):
     with LOCK:
         project = read_project(pid)
         ensure_idle(project)
+        if pending := project.get('pending_unity_video'):
+            return render_project(pid,pending['mode'])
         if failed := project.get('failed_plan'):
             return start_plan(pid, auto_render=failed['auto_render'], render_mode=failed['mode'])
         if project['state'] == 'error' and not project['scene_current']:

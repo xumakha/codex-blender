@@ -63,7 +63,9 @@ def _text(value):
 
 
 def _purpose(stage, schema):
-    if schema == 'PreviewReview' or stage.endswith('-review'):
+    if schema in {'UnityLayouts', 'Compositions', 'UnityRepairs'}:
+        return 'scene_batch'
+    if schema in {'PreviewReview','UnityQualityReview'} or stage.endswith('-review'):
         return 'review'
     if stage.startswith('screenplay'):
         return 'screenplay'
@@ -81,6 +83,8 @@ def _purpose(stage, schema):
 
 
 def _difficulty(purpose, task, has_images):
+    if purpose == 'scene_batch':
+        return 1, 'Bố cục nhiều cảnh Unity với asset và rig đã chuẩn bị sẵn'
     shot = task.get('shot', {})
     requirement = task.get('requirement', {})
     previous = (task.get('repair_feedback') or {}).get('previous_design') or {}

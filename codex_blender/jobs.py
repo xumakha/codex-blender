@@ -52,7 +52,7 @@ def status(job_id):
     path = job_path(job_id)
     data = json.loads((path / "status.json").read_text(encoding="utf-8"))
     data["frames_rendered"] = len(list((path / "frames").glob("frame_*.png")))
-    data["artifacts"] = {name: str(path / name) for name in ("scene.json", "scene.blend", "preview.png", "video.mp4", "render.log", "exported-assets.json") if (path / name).exists()}
+    data["artifacts"] = {name: str(path / name) for name in ("scene.json", "scene.blend", "unity-scene.json", "unity-scenes.json", "preview.png", "video.mp4", "render.log", "exported-assets.json") if (path / name).exists()}
     data['project_name'] = job_project_name(job_id, data)
     data['video_filename'] = video_filename(data['project_name'])
     named_video = path / data['video_filename']
@@ -64,7 +64,9 @@ def status(job_id):
             valid_video = data.get('mode') != 'video' or video.stat().st_size > 0
         except OSError:
             valid_video = False
-        if not (valid_video and complete_png(path / 'preview.png') and complete_blend(path / 'scene.blend')):
+        from .unity_backend import complete_scene
+        native_scene = complete_scene(path) if data.get('renderer') == 'unity' else complete_blend(path / 'scene.blend')
+        if not (valid_video and complete_png(path / 'preview.png') and native_scene):
             data.update(state='failed', error='Kết quả render thiếu hoặc hỏng. Có thể tiếp tục từ các khung hình đã lưu.')
     # Detect interrupted worker rather than presenting a stale running status forever.
     if data["state"] in {"queued", "rendering", "encoding"} and data.get("pid"):
@@ -117,12 +119,17 @@ def submit(spec: SceneSpec, mode="preview", asset_root=None, *, project_name=Non
         from .fonts import ensure_font
         spec.font = ensure_font(asset_root)
     validate_assets(spec, asset_root)
-    blender_command()  # Fail before allocating a job if Blender is missing.
+    if spec.renderer == 'unity':
+        from .unity_backend import project_directory, compile_packet
+        project_directory()
+        compile_packet(spec, asset_root)
+    else:
+        blender_command()  # Fail before allocating a job if Blender is missing.
     job_id = uuid.uuid4().hex
     path = OUTPUTS / job_id
     path.mkdir(parents=True)
     write_json(path / "scene.json", spec.model_dump(mode="json"))
-    data = {"id": job_id, "state": "queued", "mode": mode, "title": spec.title,
+    data = {"id": job_id, "state": "queued", "mode": mode, "title": spec.title, 'renderer': spec.renderer,
             "project_name": project_name or getattr(spec, 'project_name', None) or topic_name(spec.title), "assets_directory": str(asset_root),
             "created": datetime.now(timezone.utc).isoformat(), "frames_total": max(1, round(spec.duration * spec.fps)) if mode == "video" else 1}
     if project_id:
@@ -158,7 +165,11 @@ def retry(job_id):
         spec = SceneSpec.model_validate_json((path / "scene.json").read_text(encoding="utf-8"))
         validate_assets(spec, Path(data.get("assets_directory", str(ASSETS))),
                         geometry=not complete_blend(path / 'scene.blend'))
-        blender_command()
+        if data.get('renderer') == 'unity':
+            from .unity_backend import project_directory
+            project_directory()
+        else:
+            blender_command()
         for key in ("pid", "process_created", "error"):
             data.pop(key, None)
         for name in (".pause-requested", ".paused"):

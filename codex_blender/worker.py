@@ -81,7 +81,9 @@ def main():
         print(f"Render worker {os.getpid()} started for {data['id']}", flush=True)
         update(state="rendering")
         checkpoint(path)
-        command = blender_command() + [str(ROOT / "codex_blender" / "render_scene.py"), "--", str(path / "scene.json"), str(root), data["mode"]]
+        spec = json.loads((path / 'scene.json').read_text(encoding='utf-8'))
+        unity = data.get('renderer', spec.get('renderer', 'blender')) == 'unity'
+        command = [] if unity else blender_command() + [str(ROOT / "codex_blender" / "render_scene.py"), "--", str(path / "scene.json"), str(root), data["mode"]]
         env = os.environ.copy()
         # bpy runs under Python on Windows too; Vietnamese titles must survive log output.
         env['PYTHONIOENCODING'] = 'utf-8'
@@ -94,10 +96,15 @@ def main():
             cache = path / 'blender-user/optix-cache'
             cache.mkdir(parents=True, exist_ok=True)
             env['OPTIX_CACHE_PATH'] = str(cache)
-        render_with_resume(command, path, env, data, update)
+        if unity:
+            from .unity_backend import render
+            render(path, spec, root, data['mode'], update)
+        else:
+            render_with_resume(command, path, env, data, update)
         checkpoint(path)
-        if not complete_png(path / 'preview.png') or not complete_blend(path / 'scene.blend'):
-            raise RuntimeError("Blender exited without writing the expected artifacts")
+        from .unity_backend import complete_scene
+        if not complete_png(path / 'preview.png') or not (complete_scene(path) if unity else complete_blend(path / 'scene.blend')):
+            raise RuntimeError("Renderer exited without writing the expected artifacts")
         try:
             with (path / 'render.log').open(encoding='utf-8', errors='replace') as log:
                 warnings = [line.strip() for line in log if line.startswith(
@@ -110,7 +117,7 @@ def main():
             missing = [frame for frame in range(1, data["frames_total"] + 1)
                        if not complete_png(path / 'frames' / f'frame_{frame:04d}.png')]
             if missing:
-                raise RuntimeError(f"Blender did not render {len(missing)} required frames")
+                raise RuntimeError(f"{'Unity' if unity else 'Blender'} did not render {len(missing)} required frames")
             update(state="encoding")
             checkpoint(path)
             spec = json.loads((path / "scene.json").read_text(encoding="utf-8"))

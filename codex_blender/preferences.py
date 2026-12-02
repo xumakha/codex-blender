@@ -5,7 +5,7 @@ from . import library
 from .jobs import write_json
 
 LOCK=threading.RLock()
-VIDEO_FIELDS={'fps','width','height','samples','font','music','music_volume','voice_mode','voice_id',
+VIDEO_FIELDS={'renderer','fps','width','height','samples','font','music','music_volume','voice_mode','voice_id',
               'voice_file','rate','voice_volume','duck_music','generation_workflow','asset_generation_mode',
               'cache_reusable_assets','auto_repair','max_repair_attempts'}
 UI_FIELDS={'aspect','resolution','assetgen-mode','assetgen-limit','assetgen-style'}
@@ -37,4 +37,5 @@ def save(changes):
 
 def new_draft(values=None):
     from .studio import Draft
-    return Draft.model_validate({**read()['video'],**(values or {})})
+    # Legacy project JSON continues to deserialize with Draft's Blender default.
+    return Draft.model_validate({'renderer':'unity', **read()['video'],**(values or {})})

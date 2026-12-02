@@ -8,6 +8,25 @@ Render ưu tiên GPU cho cả Cycles và khử nhiễu. Khi GPU hỗ trợ, dùn
 
 ## Giao diện tạo video — Frame Studio
 
+Thư viện có thể tự đồng bộ sang một project Unity đã cài `com.unity.cloud.gltfast`.
+Chạy một lần để chọn project đích:
+
+```powershell
+.\.venv\Scripts\python.exe -m codex_blender.unity_sync configure --project C:\Users\thanh\Documents\FrameStudioUnity
+.\.venv\Scripts\python.exe -m codex_blender.unity_sync sync
+```
+
+Khi mở Studio hoặc Blender MCP, một worker nền kiểm tra thư viện mỗi 5 giây và
+chép asset mới/đã đổi vào `Assets/FrameStudio/Library`. GLB giữ mesh, vật liệu,
+hierarchy và rig có sẵn; recipe lắp ghép, ảnh, audio, font và word timings đi kèm
+được chép nguyên. Unity nhận model qua glTFast khi Asset Database refresh; đồng bộ
+file không cần Unity đang mở. File `.blend` gốc ở lại thư viện Blender. Worker
+không xóa asset Unity, không đổi `.meta` GUID, và giữ nguyên bản Unity đã sửa riêng
+(ghi xung đột vào `studio-data/unity-sync-status.json`). Đổi thư mục thư viện cần
+chạy lại `configure`. Đặt `enabled: false` trong `studio-data/unity-sync.json` để tắt.
+Xem trạng thái bằng `python -m codex_blender.unity_sync status`; có thể chạy riêng
+worker bằng `python -m codex_blender.unity_sync watch` mà không khởi động lại render.
+
 Nhạc/âm lượng, lựa chọn voice, tỷ lệ khung hình, độ phân giải, FPS, samples và các lựa chọn tạo asset được tự lưu khi người dùng thay đổi. Mặc định video nằm trong `studio-data/preferences.json`, độc lập với từng dự án; kết quả AI và việc mở dự án cũ không ghi đè mặc định này. Trình duyệt giữ các thay đổi chưa đồng bộ để khôi phục nếu đóng trang ngay hoặc máy chủ cũ đang bận; lần kết nối máy chủ mới tiếp theo sẽ đồng bộ. Dự án mới dùng các lựa chọn đã lưu.
 
 Tên dự án tự lấy chủ đề ngắn từ kịch bản, viết HOA, tách biệt với tiêu đề đầy đủ trong video. Ví dụ dự án **CẦU TREO** xuất file **cau-treo.mp4**: bỏ dấu tiếng Việt, viết thường, nối các từ bằng dấu gạch ngang. Cả nút tải ở Studio và lịch sử render dùng tên này. Thư mục job giữ thêm đường dẫn `video.mp4` để tiếp tục render và tương thích với dự án cũ; thay tên dự án không làm mất checkpoint hoặc khung hình đã render. JSON local có thể khai báo `scene.project_name` riêng, giữ tiêu đề đầy đủ trong `scene.title`.
@@ -255,6 +274,50 @@ Giữ các chế độ voice hiện có. Chọn Không voice hoặc file thu s�
 ```
 
 Lệnh này tạo dự án local và job render mới, dùng thiết lập đầu ra đã lưu cho các trường JSON bỏ trống. Có thể theo dõi job trong Studio. Kiểm tra đầy đủ bằng `scripts/qa_local_video.py` (MP4 thật, không gọi AI), `scripts/qa_local_video_ui.py` (giao diện trên dữ liệu tách biệt) và `tests/test_local_video.py`.
+
+### Dựng cảnh và render bằng Unity
+
+Project mới mặc định chọn **Dựng cảnh và render → Unity · dùng asset Blender**, với quy trình
+chuẩn bị asset (`prepared`). Mở project Unity đã cấu hình đồng bộ, có URP và glTFast.
+Blender chỉ xuất các assembly GLB có rig/pivot từ thư viện; các lần sau dùng lại bản
+đã lưu theo nội dung. Codex lập bố cục bằng tên assembly và node, không gửi lại toàn
+bộ mesh hay tạo mã để thực thi. Unity dựng scene, chạy chuyển động và xuất PNG;
+FFmpeg ghép video, giọng đọc, nhạc và phụ đề theo thiết lập đã lưu.
+
+Trước khi xuất video, tool render năm mốc của mỗi cảnh trong Unity, đo khung hình và
+pose rồi dùng Codex kiểm tra ảnh thật. Kiểm tra ưu tiên chủ thể trong khung, tỷ lệ,
+mặt nền, tiếp xúc chân/ghế/tay/đạo cụ, nhịp chuyển động và khớp/pivot. Planner nhận
+bounds/pivot từng bộ phận cùng vị trí đầu/cuối xương để bố trí chính xác hơn. Cảnh
+có lỗi được sửa riêng và kiểm tra lại theo số lượt tự sửa đã chọn; cảnh đạt được
+lưu để dùng lại. Lỗi quan trọng chưa sửa được sẽ dừng trước bước xuất video, kèm
+ảnh và nhận xét trong `unity-quality/`, không tự đánh dấu cảnh đó là đạt.
+
+Chỉ bổ sung metadata không gian cho assembly cũ còn thiếu; không xuất lại GLB đã
+hoàn thành. Đổi âm lượng không làm mất kết quả kiểm tra hình ảnh. Đổi camera, pose,
+thời gian hoặc nội dung model/font sẽ kiểm tra lại. Dự án Blender đã lưu và lựa
+chọn Blender tường minh vẫn được giữ. Bước đọc ảnh/sửa lỗi có sử dụng quota Codex.
+
+MCP có `create_project_video(prompt, ...)` để dùng cùng quy trình đã kiểm tra và
+`project_video_status(project_id)` để theo dõi tiến độ, lỗi chất lượng và kết quả.
+`create_video` giữ giao diện SceneSpec Blender cũ và cho phép preview Unity; video
+Unity đầy đủ đi qua Studio hoặc `create_project_video` để không bỏ qua kiểm tra.
+
+Scene chỉnh sửa được nằm trong `Assets/FrameStudio/Scenes/<job-id>/Shot_NN.unity`.
+Chọn đối tượng `Frame Studio` trong scene, chỉnh `Time` hoặc `Play Preview` của
+`FrameStudioTimeline` để xem chuyển động. Kết quả có `unity-scene.json` và
+`unity-scenes.json`; job Blender cũ vẫn dùng `scene.blend`. Pause/resume giữ frame
+đã xuất. Unity Editor phải mở, không ở Play Mode và không có lỗi biên dịch.
+
+Thử trên một bản sao project đã có kịch bản và asset:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/try_unity_project.py --project <project-id> --mode preview
+```
+
+Đây là backend thử nghiệm cho asset GLB và rig/bộ phận đã chuẩn bị. Chưa hỗ trợ
+dựng geometry trực tiếp hoặc `full_ai` trong Unity. Chất lượng hình ảnh và hiệu quả
+token cần đánh giá trên từng video; thời gian render không bao gồm chuẩn bị asset,
+lập bố cục hoặc tạo âm thanh.
 
 ### Bundled project font
 

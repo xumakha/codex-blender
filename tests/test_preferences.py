@@ -2,12 +2,43 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import shutil
+import subprocess
 from unittest.mock import patch
 from starlette.testclient import TestClient
 from codex_blender import preferences,library,studio,config
 from codex_blender.webapp import app
 
 class PreferenceTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'),'Node.js is needed to run the browser preferences module')
+    def test_browser_renderer_defaults_do_not_retarget_saved_projects_or_local_templates(self):
+        script = '''
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+globalThis.localStorage={getItem:()=>null,setItem:()=>{}};
+globalThis.document={addEventListener:()=>{}};
+globalThis.window={addEventListener:()=>{}};
+const source=fs.readFileSync(process.argv[1],'utf8');
+const {createPreferences}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+const preferences=createPreferences({$:()=>({}),api:async()=>({video:{renderer:'unity'},ui:{}}),toast:()=>{},dimensions:()=>[1080,1920],getVoiceMode:()=> 'none'});
+await preferences.load();
+for(const renderer of ['blender','unity']){
+ const project={draft:{renderer,generation_workflow:renderer==='blender'?'local':'prepared'}};
+ const restored=preferences.restore(project);
+ assert.equal(restored.draft.renderer,renderer);
+ assert.equal(project.draft.renderer,renderer);
+}
+'''
+        subprocess.run([shutil.which('node'),'--input-type=module','-e',script,
+                        str(config.ROOT/'codex_blender/web/preferences.js')],check=True,capture_output=True,text=True)
+
+    def test_unity_default_preserves_legacy_projects_and_explicit_blender_choice(self):
+        self.assertEqual(preferences.new_draft().renderer,'unity')
+        self.assertEqual(studio.Draft.model_validate({'title':'Legacy'}).renderer,'blender')
+        preferences.save({'video':{'renderer':'blender'}})
+        self.assertEqual(preferences.new_draft().renderer,'blender')
+        self.assertEqual(preferences.new_draft({'renderer':'unity'}).renderer,'unity')
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.addCleanup(self.temp.cleanup)
         for module in (library,studio,config):

@@ -661,6 +661,10 @@ def plan_project(pid, draft, root, auto_render=False, render_mode="video"):
     progress(pid,'screenplay',len(plan.shots),len(plan.shots))
     asset_check=preflight_assets(preparation,models,draft.prompt,root,plan)
     write_json(path/'asset-preflight.json', {**asset_check, 'stage':'all_shots', 'source_signature':cache_key})
+    if draft.renderer == 'unity':
+        from .unity_planner import plan_prepared
+        return plan_prepared(pid, draft, root, plan, preparation, prepared_data,
+                             auto_render=auto_render, render_mode=render_mode)
     shots = []
     for index, brief in enumerate(plan.shots):
         checkpoint(pid)

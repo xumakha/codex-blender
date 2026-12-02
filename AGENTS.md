@@ -28,3 +28,10 @@
 - Captions use short karaoke phrases (up to four words), with a rounded orange background behind the
   current word. Preserve real word timings when available and identify estimated timing honestly.
 - Natural-language decomposition uses the existing Codex planner with validated JSON. Do not execute generated code.
+- New prepared videos use Blender only to create/cache reusable assets; Unity assembles scenes, animates and
+  renders. Preserve the renderer of saved projects and explicit user selections.
+- Review actual Unity frames at multiple times before full video output. Check framing, scale, supporting
+  surfaces, sitting/feet/hand/prop contact, physical pivots and readable action timing. Use authored part bounds
+  and rig geometry, not guessed topic rules. Repair failed shots only, recheck them, and retain approved work.
+- Keep quality reports and pause/resume checkpoints. Do not publish a video with unresolved critical visual
+  issues or claim that sampled stills prove continuous collision-free animation.

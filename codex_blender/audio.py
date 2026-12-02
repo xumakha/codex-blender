@@ -456,6 +456,9 @@ def pace_plan_to_speech(plan, root):
             for obj in shot.objects:
                 for key in obj.keyframes:
                     key.time *= animation_scale
+            for track in shot.node_tracks:
+                for key in track.keyframes:
+                    key.time *= animation_scale
             for rig in shot.rigs:
                 for bone in rig.bones:
                     for key in bone.keyframes:
@@ -467,6 +470,7 @@ def pace_plan_to_speech(plan, root):
         # ULP. Keep the measured speech endpoint, without clipping speech or
         # weakening the timeline validator.
         shot.end = max([shot.start + new_duration, *(cue.end for cue in shot.narration)])
+        _snap_animation_endpoint(shot)
         offset = shot.end - old_end
         additions.append((old_end, offset))
 
@@ -484,6 +488,18 @@ def pace_plan_to_speech(plan, root):
         cue.end = shifted(cue.end)
     plan.duration = shots[-1].end
     return type(plan).model_validate(plan.model_dump())
+
+
+def _snap_animation_endpoint(shot):
+    """Keep accumulated speech ULP error from placing final keys past a shot."""
+    if not hasattr(shot, 'objects'):
+        return
+    duration = shot.end - shot.start
+    tracks = [*shot.objects, *shot.node_tracks, *(bone for rig in shot.rigs for bone in rig.bones), shot.camera]
+    for track in tracks:
+        for key in track.keyframes:
+            if abs(key.time - duration) < 1e-8:
+                key.time = duration
 
 
 def extend_scene_to_audio(scene, audio_seconds):
@@ -513,6 +529,10 @@ def extend_scene_to_audio(scene, audio_seconds):
                 cue.start *= scale
                 cue.end *= scale
             scale_keys(shot.objects, shot.rigs, shot.camera)
+            for track in shot.node_tracks:
+                for key in track.keyframes:
+                    key.time *= scale
+            _snap_animation_endpoint(shot)
     else:
         scale_keys(scene.objects, scene.rigs, scene.camera)
     for cue in [*scene.effects, *scene.music_cues]:

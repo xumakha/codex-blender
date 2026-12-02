@@ -246,6 +246,14 @@ def resolve_assembly_motions(value):
     return value
 
 
+class NodeTrack(Model):
+    """Delta transforms of an explicitly named node in a reusable Unity assembly."""
+    object: str = Field(min_length=1, max_length=100)
+    node: str = Field(min_length=1, max_length=100)
+    rig: str | None = None
+    keyframes: list[Keyframe] = Field(min_length=1, max_length=100)
+
+
 class ShotDesign(Model):
     background: Color = "#101828"
     floor: Color = "#202C40"
@@ -258,6 +266,7 @@ class ShotDesign(Model):
     bindings: list[ActionBinding] = Field(default_factory=list, max_length=100)
     element_bindings: list[ElementBinding] = Field(default_factory=list, max_length=60)
     assembly_motions: list[AssemblyMotion] = Field(default_factory=list,max_length=30)
+    node_tracks: list['NodeTrack'] = Field(default_factory=list, max_length=500)
 
     @model_validator(mode='after')
     def resolve_motions(self):
@@ -402,6 +411,7 @@ def validate_objects(objects, camera, duration):
 
 
 class SceneSpec(Model):
+    renderer: Literal['blender', 'unity'] = 'blender'
     title: str = Field(default="Codex Blender Video", max_length=200)
     project_name: str | None = Field(default=None, min_length=1, max_length=80,
         description='Short uppercase topic name for the project, distinct from the full video title')
