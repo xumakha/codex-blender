@@ -289,12 +289,12 @@ def screenplay_context(common):
 
 
 def call_planner(pid, draft, root, model, task, instructions, stage, validate=None, *, images=None, attempts=None,
-                 on_response=None):
+                 on_response=None, timeout_seconds=None):
     from .studio import project_path, strict_schema, planner_mcp_overrides
     from . import studio
     from .planner_policy import choose_model, model_unavailable, suppress_model, scene_context, SPEED_GUIDANCE, transient_rate_limit
     from .planner_metrics import read_usage, record_call
-    from .planner_process import run_planner
+    from .planner_process import run_planner, startup_access_denied
     path = project_path(pid)
     if attempts is None:
         attempts = 1+(draft.max_repair_attempts if draft.auto_repair else 0)
@@ -334,6 +334,10 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
             raise ValueError()
     except ValueError:
         raise ValueError('CODEX_PLANNER_TIMEOUT_SECONDS phải là số giây lớn hơn 0.')
+    if timeout_seconds is not None:
+        if not isinstance(timeout_seconds, int) or timeout_seconds <= 0:
+            raise ValueError('Planner timeout_seconds phải là số giây nguyên lớn hơn 0.')
+        timeout = min(timeout, timeout_seconds)
     for attempt in range(attempts):
         checkpoint(pid)
         while True:
@@ -398,6 +402,10 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                 'Các bước đã hoàn thành được giữ lại. Kiểm tra kết nối hoặc usage, '
                 'rồi chọn Tiếp tục để chạy lại bước đang dở. Chi tiết trong planning.log.')
         if process.returncode or not result.exists():
+            if startup_access_denied(tail):
+                raise PlannerInterrupted(f'Codex bị từ chối quyền khởi tạo tiến trình ở bước {stage} (Access is denied). '
+                    'Dừng server Studio rồi chạy start-studio.cmd trực tiếp từ Windows, ngoài môi trường giới hạn quyền, '
+                    'sau đó chọn Tiếp tục. Assets và checkpoint đã được giữ lại.')
             if 'Could not find home directory' in tail:
                 raise PlannerInterrupted(f'Codex không tìm thấy thư mục người dùng ở bước {stage}. Khởi động lại Studio để nạp môi trường HOME/CODEX_HOME rồi chọn Tiếp tục. Assets và checkpoint đã được giữ lại.')
             if 'usage limit' in tail.casefold():

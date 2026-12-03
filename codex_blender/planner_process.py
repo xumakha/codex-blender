@@ -32,6 +32,14 @@ def rate_limit_diagnostic(text):
     return _diagnostic(text, transient_rate_limit)
 
 
+def startup_access_denied(text):
+    def matches(line):
+        value = line.casefold()
+        return ('failed to initialize in-process app-server client' in value
+                and any(reason in value for reason in ('access is denied', 'permission denied', 'os error 5')))
+    return _diagnostic(text, matches)
+
+
 def stop_planner_call(result):
     """Stop only descendants identified by this call's unique -o output path."""
     expected = str(Path(result).resolve()).casefold()

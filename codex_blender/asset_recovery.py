@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import uuid
+from copy import deepcopy
 
 from .config import ROOT, asset_path, blender_command, validate_glb
 from .jobs import write_json
@@ -128,15 +129,53 @@ def _tail(path, limit=16000):
         return ''
 
 
-def _recipe(folder, root, models, count, staging=None):
+def _validate_retained(requirement, objects, rigs, models, root):
+    """Generated and cached recipes must honor the original attachment contract."""
+    from .asset_preparation import validate_required_links
+    from .inventory_planning import _preserve_assembly
+    fixed = requirement.model_copy(update={'objects': objects, 'rigs': rigs})
+    validate_required_links(fixed)
+    if requirement.objects:
+        _preserve_assembly(requirement.model_dump(mode='json'), fixed.model_dump(mode='json'), models, root)
+
+
+def _retain_partial(requirement, design, models, root):
+    """Complete a partial assembly locally before exporting, preserving authored pivots."""
+    if not requirement.objects:
+        return
+    from .asset_preparation import validate_required_links
+    from .inventory_geometry import restore_partition_placement
+    old = requirement.model_dump(mode='json')
+    fixed = design.model_dump(mode='json')
+    for key in ('objects', 'rigs'):
+        names = {item['name'] for item in fixed[key]}
+        fixed[key].extend(deepcopy(item) for item in old[key] if item['name'] not in names)
+    previous_rigs = {rig['name']: rig for rig in old['rigs']}
+    for rig in fixed['rigs']:
+        previous = previous_rigs.get(rig['name'])
+        if previous and previous['root'] == rig['root']:
+            names = {bone['name'] for bone in rig['bones']}
+            rig['bones'].extend(deepcopy(bone) for bone in previous['bones'] if bone['name'] not in names)
+    objects = [Object.model_validate(obj) for obj in fixed['objects']]
+    rigs = [Rig.model_validate(rig) for rig in fixed['rigs']]
+    validate_objects(objects, design.camera, 1)
+    validate_required_links(requirement.model_copy(update={'objects': objects}))
+    validate_rigs(rigs, objects, 1)
+    restore_partition_placement(old, fixed, root)
+    objects = [Object.model_validate(obj) for obj in fixed['objects']]
+    _validate_retained(requirement, objects, rigs, models, root)
+    design.objects, design.rigs = objects, rigs
+
+
+def _recipe(folder, root, models, count, staging=None, requirement=None):
     """Validate the full export before exposing it to the library or next stage."""
     try:
-        return _validate_recipe(folder, root, models, count, staging)
+        return _validate_recipe(folder, root, models, count, staging, requirement)
     except (OSError, KeyError, TypeError, struct.error) as exc:
         raise ValueError('Kết quả xuất asset bị thiếu hoặc không hợp lệ: '+str(exc)) from exc
 
 
-def _validate_recipe(folder, root, models, count, staging):
+def _validate_recipe(folder, root, models, count, staging, requirement=None):
     from .asset_preparation import check_models, model_counts
     if not complete_blend(folder/'assembly.blend') or not complete_png(folder/'preview.png'):
         raise ValueError('Blender chưa lưu đủ file Blender và ảnh preview hoàn chỉnh')
@@ -164,6 +203,8 @@ def _validate_recipe(folder, root, models, count, staging):
             raise ValueError('Recipe tham chiếu model ngoài danh sách đã chuẩn bị: '+obj.asset)
         check_models([obj], allowed | set(counts), source)
         validate_glb(asset_path(obj.asset, source))
+    if requirement is not None:
+        _validate_retained(requirement, objects, rigs, models, root)
     return objects, rigs
 
 
@@ -272,7 +313,7 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
         if not (folder/'result.json').exists():
             continue
         try:
-            objects, rigs = _recipe(folder, root, models, requirement.count)
+            objects, rigs = _recipe(folder, root, models, requirement.count, requirement=requirement)
         except (ValueError, OSError, KeyError, TypeError, struct.error):
             continue
         from .asset_manager import AssetManager
@@ -312,6 +353,7 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
         def valid(value):
             nonlocal candidate
             candidate = value
+            _retain_partial(requirement, value, models, root)
             validate_generated(value, models, root)
 
         try:
@@ -351,7 +393,7 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                         raise
                     # A shutdown crash after a complete export need not waste another AI request.
                     try:
-                        _recipe(folder, root, models, requirement.count, staging)
+                        _recipe(folder, root, models, requirement.count, staging, requirement)
                     except (ValueError, OSError, KeyError, TypeError):
                         if not state.get('cpu') and any(token in exc.log.casefold() for token in GPU_ERRORS):
                             state['cpu'] = True
@@ -360,13 +402,14 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                             _run_export(options, work, pid, force_cpu=True)
                         else:
                             raise exc
-            objects, rigs = _recipe(folder, root, models, requirement.count, staging)
+            objects, rigs = _recipe(folder, root, models, requirement.count, staging, requirement)
             _remember_reuse(folder, root, staging, reuse_key, requirement, objects, rigs)
             checkpoint(pid)
             state['output'] = relative
             save('publishing', 'Đang lưu asset đã kiểm tra: '+requirement.label)
             _publish(staging, relative, root)
-            objects, rigs = _recipe(_inside(root, relative), root, models, requirement.count)
+            objects, rigs = _recipe(_inside(root, relative), root, models, requirement.count,
+                                   requirement=requirement)
             requirement.objects, requirement.rigs, requirement.missing = objects, rigs, ''
             state.update(active=None, feedback={})
             save('completed', 'Đã hoàn thành asset: '+requirement.label)

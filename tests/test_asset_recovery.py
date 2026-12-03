@@ -103,6 +103,106 @@ class AssetRecoveryTests(unittest.TestCase):
     def state(self):
         return json.loads(next((studio.project_path(self.pid)/'asset-repairs').glob('*/state.json')).read_text(encoding='utf-8'))
 
+    def partial_arrow(self):
+        from codex_blender.asset_preparation import ComponentLink
+        from codex_blender.models import Rig
+        self.requirement.objects = [
+            Object(name='arrow', kind='empty', location=(1, 2, 3), rotation=(0, 0, 45)),
+            Object(name='arrow_shaft', kind='model', asset='reference.glb', parent='arrow',
+                   location=(0, 0, .4), scale=(.05, .05, .4))]
+        self.requirement.required_links = [ComponentLink(child='arrow_shaft', parent='arrow')]
+        self.requirement.rigs = [Rig(name='ArrowRig', root='arrow', bones=[
+            {'name': 'shaft', 'head': [0, 0, 0], 'tail': [0, 0, 1], 'objects': ['arrow_shaft']}])]
+        return self.requirement.model_dump(mode='json')
+
+    def export_model_design(self, options, *args, **kwargs):
+        self.exported(options)
+        recipe = {key: options['design'][key] for key in ('objects', 'rigs')}
+        for name in ('assembly.json', 'result.json'):
+            (Path(options['folder'])/name).write_text(json.dumps(recipe), encoding='utf-8')
+
+    def test_generation_retains_omitted_partial_objects_rig_pivots_and_links(self):
+        before = self.partial_arrow()
+        addition = GeneratedAssembly(reference_assets=['reference.glb'], description='Missing part only',
+            objects=[Object(name='feather', kind='model', asset='reference.glb', parent='arrow')])
+        with patch.object(recovery, '_run_export', side_effect=self.export_model_design) as worker:
+            self.run_asset(Mock(return_value=addition))
+        result = self.requirement.model_dump(mode='json')
+        actual = {obj['name']: obj for obj in result['objects']}
+        for obj in before['objects']:
+            self.assertEqual(actual[obj['name']], obj)
+        self.assertEqual(result['rigs'], before['rigs'])
+        self.assertEqual(result['required_links'], before['required_links'])
+        self.assertIn('feather', actual)
+        self.assertEqual(result['missing'], '')
+        self.assertEqual(worker.call_count, 1)
+        exported = worker.call_args.args[0]['design']
+        self.assertEqual(len(exported['objects']), 3)
+        self.assertEqual(exported['rigs'], before['rigs'])
+        self.requirement = PreparedRequirement.model_validate(before)
+        planner = Mock()
+        with patch.object(recovery, '_run_export') as worker:
+            self.run_asset(planner)
+        planner.assert_not_called()
+        worker.assert_not_called()
+        self.assertEqual(self.requirement.model_dump(mode='json'), result)
+
+    def test_changed_required_parent_is_repaired_before_export(self):
+        self.partial_arrow()
+        fixed = GeneratedAssembly(reference_assets=['reference.glb'], description='Complete arrow',
+                                  objects=self.requirement.objects, rigs=self.requirement.rigs)
+        broken = fixed.model_copy(deep=True)
+        broken.objects[1].parent = None
+        planner = Mock(side_effect=[broken, fixed])
+        with patch.object(recovery, '_run_export', side_effect=self.export_model_design) as worker:
+            self.run_asset(planner)
+        self.assertEqual(planner.call_count, 2)
+        self.assertEqual(worker.call_count, 1)
+        feedback = planner.call_args.args[4]['repair_feedback']['error']
+        self.assertIn('arrow_shaft → arrow', feedback)
+        self.assertEqual(self.requirement.objects[1].parent, 'arrow')
+
+    def test_generation_cannot_move_existing_pivot(self):
+        before = self.partial_arrow()
+        design = GeneratedAssembly(reference_assets=['reference.glb'], description='Moved pivot',
+            objects=[obj.model_copy(deep=True) for obj in self.requirement.objects],
+            rigs=self.requirement.rigs)
+        design.objects[0].location = (0, 0, 0)
+        self.draft.auto_repair = False
+        with patch.object(recovery, '_run_export') as worker:
+            with self.assertRaises(recovery.AssetRepairExhausted):
+                self.run_asset(Mock(return_value=design))
+        worker.assert_not_called()
+        self.assertEqual(self.requirement.model_dump(mode='json'), before)
+
+    def test_export_that_drops_required_components_is_not_published(self):
+        before = self.partial_arrow()
+        self.draft.auto_repair = False
+        with patch.object(recovery, '_run_export', side_effect=self.exported), \
+             patch.object(recovery, '_publish') as publish:
+            with self.assertRaisesRegex(recovery.AssetRepairExhausted, 'arrow_shaft → arrow'):
+                self.run_asset(Mock(return_value=self.original))
+        publish.assert_not_called()
+        self.assertEqual(self.requirement.model_dump(mode='json'), before)
+        self.assertEqual(self.state()['state'], 'failed')
+
+    def test_cached_export_that_lost_required_links_is_skipped(self):
+        with patch.object(recovery, '_run_export', side_effect=self.exported):
+            self.run_asset(Mock(return_value=self.original))
+        previous = self.state()['output']
+        self.requirement.missing = 'Build feather'
+        before = self.partial_arrow()
+        design = GeneratedAssembly(reference_assets=['reference.glb'], description='Complete arrow',
+                                  objects=self.requirement.objects, rigs=self.requirement.rigs)
+        planner = Mock(return_value=design)
+        with patch.object(recovery, '_reusable_folders', return_value=[previous]), \
+             patch.object(recovery, '_run_export', side_effect=self.export_model_design) as worker:
+            self.run_asset(planner)
+        planner.assert_called_once()
+        worker.assert_called_once()
+        self.assertEqual(self.requirement.model_dump(mode='json')['objects'], before['objects'])
+        self.assertEqual(self.requirement.model_dump(mode='json')['rigs'], before['rigs'])
+
     def test_blender_failure_is_sent_back_to_codex_then_pipeline_continues(self):
         planner = Mock(side_effect=[self.original, self.fixed])
         failed = recovery.AssetExportError('ValueError: empty mesh', 'Traceback\nValueError: empty mesh')

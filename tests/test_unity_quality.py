@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from PIL import Image
 
-from codex_blender.models import SceneSpec,Shot,Object,NodeTrack,Keyframe
+from codex_blender.models import SceneSpec,Shot,Object,NodeTrack,Keyframe,Camera
 from codex_blender.studio import Draft
 from codex_blender import unity_quality as quality
 
@@ -104,14 +104,18 @@ class UnityQualityTests(unittest.TestCase):
     def test_repairs_failed_shot_only_rechecks_it_and_preserves_narration_and_motion(self):
         reviews=[]
         def planner(pid,draft,root,schema,task,*args,**kwargs):
-            if schema is quality.UnityRepairs:
-                fixed=quality.UnityLayout.model_validate(task['failed_shots'][0]['previous'])
-                fixed.camera.location=(1,-6,3)
+            if schema is quality.UnityShotRepair:
+                self.assertEqual(task['shot_index'],1)
+                self.assertNotIn('rig_geometry',str(task))
+                self.assertEqual(kwargs['timeout_seconds'],180)
+                self.assertEqual(len(kwargs['images']),1)
+                fixed=Camera.model_validate(task['previous']['camera'])
+                fixed.location=(1,-6,3)
                 # A new preview may differ in pixels; unchanged accepted shots
                 # still keep their object-presence decision and need no AI call.
                 for file in (self.output/'review').glob('*.png'):
                     Image.new('RGB',(18,32),'blue').save(file)
-                return quality.UnityRepairs(shots=[fixed])
+                return quality.UnityShotRepair(shot_index=1,camera=fixed)
             index=task['shot_index'];reviews.append(index)
             issues=['Offscreen actor'] if index==1 and reviews.count(1)==1 else []
             return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=index,issues=issues)])
@@ -126,6 +130,125 @@ class UnityQualityTests(unittest.TestCase):
             self.assertEqual(quality.review_scene('project',self.draft,result,self.catalog,self.assets),result)
             self.assertEqual(quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets),result)
             planner.assert_not_called()
+
+    def test_camera_patch_preserves_every_placement_track_label_and_binding(self):
+        layout=quality.layouts_from_scene(self.scene,self.catalog).shots[0]
+        before=layout.model_dump(mode='json')
+        patch=quality.UnityShotRepair(shot_index=0,camera=Camera(location=(1,-6,3)))
+        fixed=quality.apply_shot_repair(layout,patch,self.catalog)
+        expected={**before,'camera':patch.camera.model_dump(mode='json')}
+        self.assertEqual(fixed.model_dump(mode='json'),expected)
+        self.assertEqual(layout.model_dump(mode='json'),before)
+
+    def test_root_patch_adjusts_motion_without_dropping_visibility_or_node_keys(self):
+        layout=quality.layouts_from_scene(self.scene,self.catalog).shots[0]
+        layout.placements[0].location=(0,0,0)
+        layout.placements[0].visible=False
+        layout.placements[0].keyframes=[Keyframe(time=0,location=(0,0,0),scale=(1,1,1)),
+                                        Keyframe(time=2,location=(1,0,0),scale=(2,2,2))]
+        patch=quality.UnityShotRepair(shot_index=0,placements=[{
+            'name':'hero','location':(2,3,0),'rotation':(0,0,0),'scale':(2,2,2)}])
+        fixed=quality.apply_shot_repair(layout,patch,self.catalog)
+        self.assertFalse(fixed.placements[0].visible)
+        self.assertEqual(fixed.placements[0].keyframes[1].location,(3,3,0))
+        self.assertEqual(fixed.placements[0].keyframes[1].scale,(4,4,4))
+        self.assertEqual(fixed.node_tracks,layout.node_tracks)
+        self.assertEqual(fixed.bindings,layout.bindings)
+        self.assertEqual(fixed.camera,layout.camera)
+
+    def test_patch_rejects_renames_substitutions_duplicates_and_nonpositive_scale(self):
+        layout=quality.layouts_from_scene(self.scene,self.catalog).shots[0]
+        edit={'name':'hero','location':(0,0,0),'rotation':(0,0,0),'scale':(1,1,1)}
+        cases=[{'shot_index':1},
+               {'placements':[{**edit,'requirement':'unrelated'}]},
+               {'placements':[edit,edit]},
+               {'placements':[{**edit,'scale':(-1,1,1)}]},
+               {'placements':[{**edit,'name':'invented'}]}]
+        for changes in cases:
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                patch=quality.UnityShotRepair.model_validate({'shot_index':0,**changes})
+                quality.apply_shot_repair(layout,patch,self.catalog)
+
+    def test_repair_context_omits_unchanged_rig_geometry_and_unrelated_assemblies(self):
+        self.catalog['hero'].update(rigs={'large':'retained locally'},nodes=['arm']*500,
+                                    spatial={'large':'retained locally'},rig_geometry={'large':'retained locally'})
+        self.catalog['unrelated']={'name':'Unrelated','asset':'unrelated.glb',
+                                   'bounds':[[0,0,0],[100,100,100]],'nodes':[]}
+        plan=quality._plan(self.scene,self.draft)
+        layout=quality.layouts_from_scene(self.scene,self.catalog).shots[0]
+        task=quality.repair_task(plan.shots[0],layout,['Missing actor'],self.catalog)
+        self.assertEqual(set(task['assemblies']),{'hero'})
+        self.assertEqual(set(task['assemblies']['hero']),{'name','bounds'})
+        self.assertNotIn('narration',task['brief'])
+        self.assertEqual(task['previous']['node_tracks'][0]['node'],'arm')
+
+    def test_quality_timeout_configuration_is_validated(self):
+        with patch.dict(quality.os.environ,{'CODEX_UNITY_QUALITY_TIMEOUT_SECONDS':'60'}):
+            self.assertEqual(quality.planner_timeout(),60)
+        for value in ('0','-1','bad'):
+            with self.subTest(value=value), \
+                 patch.dict(quality.os.environ,{'CODEX_UNITY_QUALITY_TIMEOUT_SECONDS':value}), \
+                 self.assertRaises(ValueError):
+                quality.planner_timeout()
+
+    def test_each_failed_shot_uses_a_separate_small_repair_request(self):
+        reviews=[];repairs=[]
+        def planner(pid,draft,root,schema,task,instructions,stage,validate,**kwargs):
+            index=task['shot_index']
+            if schema is quality.UnityShotRepair:
+                repairs.append((index,stage))
+                return quality.UnityShotRepair(shot_index=index,camera=Camera(location=(index+1,-6,3)))
+            reviews.append(index)
+            issues=['Missing actor'] if reviews.count(index)==1 else []
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=index,issues=issues)])
+        with patch('codex_blender.director.call_planner',side_effect=planner):
+            result=quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+        self.assertEqual([index for index,_ in repairs],[0,1])
+        self.assertNotEqual(repairs[0][1],repairs[1][1])
+        self.assertEqual(result.shots[0].node_tracks,self.scene.shots[0].node_tracks)
+        self.assertEqual(reviews,[0,1,0,1])
+
+    def test_repair_timeout_reuses_saved_reviews_on_resume(self):
+        from codex_blender.director import PlannerInterrupted
+        reviews=[];repairs=0
+        def planner(pid,draft,root,schema,task,*args,**kwargs):
+            nonlocal repairs
+            index=task['shot_index']
+            if schema is quality.UnityShotRepair:
+                repairs+=1
+                if repairs==1:raise PlannerInterrupted('Timed out')
+                return quality.UnityShotRepair(shot_index=index,camera=Camera(location=(1,-6,3)))
+            reviews.append(index)
+            issues=['Missing actor'] if index==1 and reviews.count(1)==1 else []
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=index,issues=issues)])
+        with patch('codex_blender.director.call_planner',side_effect=planner):
+            with self.assertRaises(PlannerInterrupted):
+                quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+            result=quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+        self.assertEqual(reviews,[0,1,1])
+        self.assertEqual(result.shots[0],self.scene.shots[0])
+        self.assertTrue(list(self.root.rglob('continuation.json')))
+
+    def test_completed_legacy_full_repair_is_reused_before_continuation_exists(self):
+        key=quality.visual_key(self.scene,self.assets)
+        layouts=quality.layouts_from_scene(self.scene,self.catalog)
+        fixed=layouts.shots[1].model_copy(deep=True)
+        fixed.camera.location=(1,-6,3)
+        legacy=quality.UnityRepairs(shots=[fixed])
+        (self.root/f'unity-quality-{key[:12]}-repair-old-checkpoint.json').write_text(legacy.model_dump_json())
+        folder=self.root/'unity-quality'/key;folder.mkdir(parents=True)
+        previous=quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=0),
+            quality.ShotReview(shot_index=1,issues=['Missing actor'])])
+        (folder/'review.json').write_text(previous.model_dump_json())
+        (folder/'review-policy.json').write_text(json.dumps({'revision':quality.REVISION}))
+        def planner(pid,draft,root,schema,task,*args,**kwargs):
+            self.assertIs(schema,quality.UnityQualityReview)
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'])])
+        with patch('codex_blender.director.call_planner',side_effect=planner) as calls:
+            result=quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+        self.assertEqual(result.shots[1].camera.location,(1,-6,3))
+        self.assertEqual(calls.call_count,1)
+        self.assertTrue((folder/'continuation.json').exists())
 
     def test_repair_cannot_modify_an_approved_shot_or_drop_a_failed_one(self):
         layouts=quality.layouts_from_scene(self.scene,self.catalog)

@@ -297,6 +297,12 @@ Cảnh thiếu/sai vật thể được sửa riêng; cảnh đạt được lư
 theo tiêu chí khắt khe được phân loại lại một lượt, giữ ảnh và bản báo cáo gốc trong
 `unity-quality/`, không dựng lại geometry hay render lại chỉ vì đổi tiêu chí.
 
+Lượt sửa chỉ gửi cảnh lỗi và nhận bản chỉnh camera/vị trí nhỏ; tool giữ nguyên rig,
+chuyển động và các cảnh đã duyệt. Mỗi cảnh có checkpoint riêng. Lượt AI kiểm tra/sửa
+Unity chờ tối đa 180 giây mặc định, cấu hình qua `CODEX_UNITY_QUALITY_TIMEOUT_SECONDS`;
+nếu `CODEX_PLANNER_TIMEOUT_SECONDS` ngắn hơn thì dùng giới hạn ngắn hơn. Timeout vẫn
+giữ kết quả đã hoàn thành để tiếp tục, không bỏ qua kiểm tra ảnh thật sau khi sửa.
+
 Chỉ bổ sung metadata không gian cho assembly cũ còn thiếu; không xuất lại GLB đã
 hoàn thành. Đổi âm lượng không làm mất kết quả kiểm tra hình ảnh. Đổi camera, pose,
 thời gian hoặc nội dung model/font sẽ kiểm tra lại. Dự án Blender đã lưu và lựa

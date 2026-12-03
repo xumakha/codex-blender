@@ -88,6 +88,18 @@ class PlannerCallsTests(unittest.TestCase):
                 self.call()
         self.assertEqual(worker.call_count, 1)
 
+    def test_startup_access_denied_reports_the_cause_without_retrying_models(self):
+        def run(command, **kwargs):
+            kwargs['stdout'].write('Error: failed to initialize in-process app-server client: Access is denied. (os error 5)\n')
+            return subprocess.CompletedProcess(command,1)
+        with patch.object(director.subprocess,'run',side_effect=run) as worker:
+            with self.assertRaisesRegex(director.PlannerInterrupted,'quyền khởi tạo tiến trình'):
+                self.call(attempts=3)
+        worker.assert_called_once()
+        project=studio.read_project(self.pid)
+        self.assertEqual(project['draft'],self.draft.model_dump(mode='json'))
+        self.assertFalse(project['planner_current']['active'])
+
     def test_capacity_switches_model_without_consuming_json_repair_attempt(self):
         def overloaded(command,**kwargs):
             kwargs['stdout'].write('WARN responses_retry: Selected model is at capacity. Please try a different model.\n')
@@ -182,6 +194,16 @@ class PlannerCallsTests(unittest.TestCase):
         data = json.loads((studio.project_path(self.pid)/'planner-usage.json').read_text(encoding='utf-8'))
         self.assertTrue(data['calls'][0]['timed_out'])
         self.assertEqual(data['summary']['unknown_usage_calls'], 1)
+
+    def test_stage_timeout_caps_the_global_wait_and_keeps_explicit_shorter_limit(self):
+        for global_timeout,expected in [('1800',180),('30',30)]:
+            with self.subTest(global_timeout=global_timeout), \
+                 patch.dict(director.os.environ,{'CODEX_PLANNER_TIMEOUT_SECONDS':global_timeout}), \
+                 patch.object(director.subprocess,'run',side_effect=self.successful) as worker:
+                self.call(timeout_seconds=180)
+                self.assertEqual(worker.call_args.kwargs['timeout'],expected)
+            for file in studio.project_path(self.pid).glob('*-checkpoint.json'):
+                file.unlink()
 
     def test_damaged_usage_history_does_not_discard_a_valid_plan(self):
         (studio.project_path(self.pid)/'planner-usage.json').write_text(

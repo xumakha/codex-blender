@@ -6,10 +6,19 @@ import tempfile
 import time
 import unittest
 
-from codex_blender.planner_process import capacity_diagnostic, rate_limit_diagnostic, run_planner
+from codex_blender.planner_process import capacity_diagnostic, rate_limit_diagnostic, run_planner, startup_access_denied
 
 
 class PlannerProcessTests(unittest.TestCase):
+    def test_startup_access_denied_ignores_nonfatal_warnings_and_model_prose(self):
+        error='Error: failed to initialize in-process app-server client: Access is denied. (os error 5)'
+        self.assertTrue(startup_access_denied(error))
+        self.assertTrue(startup_access_denied(json.dumps({'type':'error','message':error})))
+        self.assertFalse(startup_access_denied('WARNING: failed to clean up stale arg0 temp dirs: Access is denied.'))
+        self.assertFalse(startup_access_denied('failed to open memories DB: unable to open database file'))
+        self.assertFalse(startup_access_denied(json.dumps({'type':'item.completed','item':{
+            'type':'agent_message','text':error}})))
+
     def test_diagnostic_distinguishes_overload_from_quota_and_model_prose(self):
         warning='WARN responses_retry: Selected model is at capacity. Please try a different model.'
         self.assertTrue(capacity_diagnostic(warning))

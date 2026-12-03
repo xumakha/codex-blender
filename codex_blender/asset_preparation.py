@@ -157,6 +157,13 @@ def model_counts(objects):
     from .geometry import expand_objects
     return Counter(o['asset'] for o in expand_objects([o.model_dump(mode='json') for o in objects]) if o['kind']=='model')
 
+def validate_required_links(requirement):
+    objects = {obj.name: obj for obj in requirement.objects}
+    for link in requirement.required_links:
+        if link.child not in objects or link.parent not in objects or objects[link.child].parent != link.parent:
+            raise ValueError(f'{requirement.label}: liên kết bắt buộc không hợp lệ: {link.child} → {link.parent}')
+
+
 def validate_requirement(requirement,models,prompt,root):
     """Validate one inventory entry without changing it or its valid siblings."""
     allowed={m['path'] for m in models};original=' '.join(prompt.casefold().split())
@@ -169,10 +176,7 @@ def validate_requirement(requirement,models,prompt,root):
     check_models(requirement.objects,allowed,root)
     validate_objects(requirement.objects,Camera(),1)
     validate_rigs(requirement.rigs,requirement.objects,1)
-    objects = {obj.name: obj for obj in requirement.objects}
-    for link in requirement.required_links:
-        if link.child not in objects or link.parent not in objects or objects[link.child].parent != link.parent:
-            raise ValueError(f'{requirement.label}: liên kết bắt buộc không hợp lệ: {link.child} → {link.parent}')
+    validate_required_links(requirement)
     if any(o.keyframes for o in requirement.objects):raise ValueError('Chưa tạo animation trong bước chuẩn bị assets')
     if not requirement.missing and sum(model_counts(requirement.objects).values())<requirement.count:
         raise ValueError(f'{requirement.label}: chưa chuẩn bị đủ số lượng {requirement.count}')
