@@ -15,6 +15,22 @@ def compact_model(model):
     item={k:model[k] for k in keys if k in model}
     if model.get('description'):item['description']=model['description'][:200]
     if model.get('tags'):item['tags']=model['tags'][:10]
+    if isinstance(item.get('prepared_assembly'), dict):
+        # Recipes remain editable and complete. The schema supplies omitted
+        # defaults; repeating every null/default field for every part made the
+        # expanded inventory unnecessarily large.
+        from .models import Object, Rig
+        recipe = dict(item['prepared_assembly'])
+        for key, schema in (('objects', Object), ('rigs', Rig)):
+            if isinstance(recipe.get(key), list):
+                compact = []
+                for raw in recipe[key]:
+                    try:
+                        compact.append(schema.model_validate(raw).model_dump(mode='json', exclude_defaults=True))
+                    except (ValueError, TypeError):
+                        compact.append(raw)
+                recipe[key] = compact
+        item['prepared_assembly'] = recipe
     return item
 
 

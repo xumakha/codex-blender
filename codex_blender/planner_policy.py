@@ -82,6 +82,8 @@ def _text(value):
 
 
 def _purpose(stage, schema):
+    if schema in {'ShotVisualRepair', 'UnityShotRepair'}:
+        return 'scene_patch'
     if schema in {'UnityLayouts', 'Compositions', 'UnityRepairs'}:
         return 'scene_batch'
     if schema in {'PreviewReview','UnityQualityReview'} or stage.endswith('-review'):
@@ -102,6 +104,8 @@ def _purpose(stage, schema):
 
 
 def _difficulty(purpose, task, has_images):
+    if purpose == 'scene_patch':
+        return 1, 'Sửa cục bộ bố cục và chuyển động, giữ nguyên geometry và rig đã có'
     if purpose == 'scene_batch':
         return 1, 'Bố cục nhiều cảnh Unity với asset và rig đã chuẩn bị sẵn'
     shot = task.get('shot', {})
@@ -168,6 +172,11 @@ def choose_model(stage, task, *, schema='', has_images=False, retry=0, available
     escalation = max(retry, repair, int(bool(feedback.get('error'))))
     wanted = min(2, tier+escalation)
     effort = 'high' if tier+escalation > 2 else 'medium'
+    if purpose == 'scene_patch':
+        # Existing poses and geometry are supplied. Raising reasoning effort
+        # on each visual pass spends its deadline on unchanged context.
+        wanted = min(2, tier + max(retry, repair))
+        effort = 'medium'
     if purpose in ('review', 'image_inventory') and not escalation:
         effort = 'low'
     if escalation:
@@ -215,4 +224,39 @@ def scene_context(task):
     result['prepared_requirements'] = required
     paths.update(obj.get('asset') for item in required for obj in item.get('objects', []) if obj.get('asset'))
     result['assets'] = [asset for asset in task.get('assets', []) if asset.get('path') in paths]
+    return result
+
+
+def compact_scene_context(task):
+    """Preserve parts, rigs and paths while removing duplicate recipe data."""
+    from .asset_preparation import PreparedRequirement
+    from .asset_context import compact_model
+
+    result = dict(task)
+    # Voice and music are already paced and bound by the screenplay. In a
+    # populated library the cached narration clips dominate the shot request.
+    for key in ('voices', 'preferred_voice_id', 'preferred_voice_rate', 'support_assets',
+                'narration_override', 'audio_policy', 'voice_mode'):
+        result.pop(key, None)
+    elements = [element for element in task.get('shot', {}).get('elements', [])
+                if element.get('construction') != 'overlay']
+    identities = {element.get('requirement_id') for element in elements}
+    rows = task['prepared_requirements']
+    if elements and None not in identities and identities <= {row.get('id') for row in rows}:
+        # Shared primitives appear in many assemblies. An explicit requirement
+        # ID restricts the scene to what is in the storyboard, not every other
+        # assembly that happens to use the same cube or sphere.
+        rows = [row for row in rows if row.get('id') in identities]
+    requirements = []
+    for row in rows:
+        try:
+            requirements.append(PreparedRequirement.model_validate(row).model_dump(mode='json', exclude_defaults=True))
+        except ValueError:
+            requirements.append(row)
+    result['prepared_requirements'] = requirements
+    paths = {obj.get('asset') for row in rows for obj in row.get('objects', []) if obj.get('asset')}
+    paths.update(path for element in elements for path in element.get('asset_paths', []))
+    result['assets'] = [compact_model({key: value for key, value in asset.items()
+                                      if key not in {'prepared_assembly', 'component_assets', 'assembly_recipe'}})
+                        for asset in task.get('assets', []) if asset.get('path') in paths]
     return result

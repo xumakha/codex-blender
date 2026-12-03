@@ -97,7 +97,10 @@ class AssetRecoveryTests(unittest.TestCase):
                    'prepared_assembly':recipe}]
         with patch('codex_blender.asset_generation.inspect_reference', return_value={'path':'reference.glb'}):
             compact, _ = generation_context(self.requirement, models, self.root)
-        self.assertEqual(compact[0]['prepared_assembly'], recipe)
+        saved = compact[0]['prepared_assembly']
+        self.assertEqual([Object.model_validate(obj).model_dump(mode='json') for obj in saved['objects']],
+                         recipe['objects'])
+        self.assertEqual(saved['rigs'], recipe['rigs'])
         self.assertEqual(compact[0]['assembly_recipe'], 'recipe.json')
 
     def test_legacy_staged_export_keeps_its_path_and_pending_visual_review(self):

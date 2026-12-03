@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from codex_blender.planner_policy import choose_model, scene_context, model_unavailable
+from codex_blender.planner_policy import choose_model, compact_scene_context, scene_context, model_unavailable
 from codex_blender.studio import planner_mcp_overrides
 
 
@@ -81,6 +81,22 @@ class PlannerPolicyTests(unittest.TestCase):
         task = {'prepared_requirements': [{'id': 'known', 'objects': []}],
                 'shot': {'elements': [{'requirement_id': 'known'}, {'requirement_id': 'unknown'}]}}
         self.assertIs(scene_context(task), task)
+
+    def test_prepared_shot_excludes_unrelated_assemblies_and_narration_files(self):
+        shared = {'name': 'part', 'kind': 'model', 'asset': 'shared.glb'}
+        task = {'prompt': 'Original requested story',
+                'prepared_requirements': [{'id': 'current', 'objects': [shared]},
+                                          {'id': 'later', 'objects': [shared]}],
+                'assets': [{'path': 'shared.glb', 'name': 'box'}],
+                'support_assets': [{'path':'narration.wav','kind':'audio'}],
+                'shot': {'elements': [{'requirement_id': 'current', 'asset_paths': ['shared.glb']}],
+                         'narration': [{'text': 'Keep the measured words'}]}}
+        reduced = compact_scene_context(scene_context(task))
+        self.assertEqual([row['id'] for row in reduced['prepared_requirements']], ['current'])
+        self.assertNotIn('support_assets', reduced)
+        self.assertEqual(reduced['assets'], task['assets'])
+        self.assertEqual(reduced['shot'], task['shot'])
+        self.assertEqual(reduced['prompt'], task['prompt'])
 
     def test_visual_review_and_image_assets_have_different_effort(self):
         review = self.choice('shot-01-review', {}, has_images=True)

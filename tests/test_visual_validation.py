@@ -1,3 +1,5 @@
+import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,6 +9,26 @@ from codex_blender.visual_validation import inspect_frames, VisualReviewPending,
 
 
 class VisualValidationTests(unittest.TestCase):
+    def test_updated_policy_reconsiders_old_failure_using_same_images(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image = root/'frame.png'
+            image.write_bytes(b'actual evidence fixture')
+            evidence = {'task': {}, 'images': [{'path': str(image),
+                'sha256': hashlib.sha256(image.read_bytes()).hexdigest()}]}
+            key = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+            old = root/f'{key}.json'
+            rejected = {**evidence, 'policy': 1, 'status': 'failed',
+                        'review': {'issues': ['Minor detail should be smaller'], 'warnings': []}}
+            old.write_text(json.dumps(rejected), encoding='utf-8')
+            planner = Mock(return_value=PreviewReview(issues=[], warnings=['Minor detail']))
+            for _ in range(2):
+                value = inspect_frames('p', None, root, {}, [image], root, 'shot-review', planner)
+                self.assertEqual(value.warnings, ['Minor detail'])
+            planner.assert_called_once()
+            self.assertEqual(planner.call_args.kwargs['images'], [image])
+            self.assertEqual(json.loads(old.read_text(encoding='utf-8')), rejected)
+
     def test_manual_resume_reuses_the_same_rendered_evidence_without_vision_call(self):
         from unittest.mock import patch
         from PIL import Image

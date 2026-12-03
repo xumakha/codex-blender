@@ -40,6 +40,14 @@ def startup_access_denied(text):
     return _diagnostic(text, matches)
 
 
+def has_planner_output(result):
+    """Codex can create the output file at startup, before writing any JSON."""
+    try:
+        return Path(result).stat().st_size > 0
+    except OSError:
+        return False
+
+
 def stop_planner_call(result):
     """Stop only descendants identified by this call's unique -o output path."""
     expected = str(Path(result).resolve()).casefold()
@@ -69,7 +77,7 @@ def run_planner(command, *, log_path, offset, result, **kwargs):
     done = threading.Event()
     def watch():
         while not done.wait(.2):
-            if Path(result).exists():
+            if has_planner_output(result):
                 return
             try:
                 with Path(log_path).open('rb') as stream:

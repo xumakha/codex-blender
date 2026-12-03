@@ -570,10 +570,14 @@ def encode_video(path, spec, root, *, source_video=None, output=None):
         voices.append((spec['voice_audio'], 0, duration))
     if timed_voice:
         voices += [(cue['audio'], cue['start'], cue['end']-cue['start']) for cue in cues]
+    from .requested_sound import requested_effects
+    effects = requested_effects(spec, root)
     for path_name, _, _ in voices:
         cmd += ['-i', str(asset_path(path_name, root))]
     for track, _, _, _ in tracks:
         cmd += ["-stream_loop", "-1", "-i", str(asset_path(track, root))]
+    for effect in effects:
+        cmd += ['-i', str(asset_path(effect.audio, root))]
     graph = []
     voice_gain = spec.get("voice_volume", DEFAULT_VOICE_VOLUME)
     music_gain = spec.get("music_volume", DEFAULT_MUSIC_VOLUME)
@@ -603,6 +607,16 @@ def encode_video(path, spec, root, *, source_video=None, output=None):
         graph += ["[v]alimiter=limit=0.95:latency=1[a]"]
     elif music:
         graph += ["[m]alimiter=limit=0.95:latency=1[a]"]
+    if effects:
+        has_base = bool(graph)
+        if has_base:
+            graph[-1] = graph[-1].removesuffix('[a]') + '[base]'
+        for offset, effect in enumerate(effects):
+            index = len(voices) + len(tracks) + 1 + offset
+            window = effect.end - effect.start
+            graph += [f'[{index}:a]aresample=48000,atrim=duration={window},asetpts=PTS-STARTPTS,volume={effect.volume},adelay={round(effect.start * 1000)}:all=1[e{offset}]']
+        labels = ('[base]' if has_base else '') + ''.join(f'[e{i}]' for i in range(len(effects)))
+        graph += [labels + f'amix=inputs={len(effects) + int(has_base)}:duration=longest:normalize=0,apad,atrim=duration={duration},alimiter=limit=0.95:latency=1[a]']
     if graph:
         cmd += ["-filter_complex", ";".join(graph), "-map", "0:v:0", "-map", "[a]", "-c:a", "aac"]
     else:

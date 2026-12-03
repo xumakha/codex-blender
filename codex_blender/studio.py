@@ -425,7 +425,10 @@ def prepare_and_render(pid, draft, scene, root, mode):
         if scene.audio_mode == 'music_only':
             pass
         elif scene.shots and scene.speech_enabled:
-            asyncio.run(synthesize_cues(scene, root,on_progress=lambda done,total:progress(pid,'audio',done,max(1,total),'Đang tạo lời đọc theo cảnh')))
+            def cue_progress(done, total):
+                checkpoint(pid)
+                progress(pid, 'audio', done, max(1,total), 'Đang tạo lời đọc theo cảnh')
+            asyncio.run(synthesize_cues(scene, root, on_progress=cue_progress))
             from .audio import pace_plan_to_speech
             scene = pace_plan_to_speech(scene, root)
         elif draft.voice_mode == 'tts':
@@ -468,11 +471,12 @@ def prepare_and_render(pid, draft, scene, root, mode):
         latest_draft.source_signature = signature(latest_draft)
         save_project(pid, draft=latest_draft.model_dump(mode='json'))
         save_project(pid, current_job=job["id"], jobs=latest["jobs"]+[job["id"]], state="ready", error=None,
-                     quality_job=None,planning_detail=None,pending_unity_video=None)
+                     quality_job=None,planning_detail=None,pending_unity_video=None,interrupted_stage=None)
     except ProcessPaused:
         pass
     except Exception as exc:
-        save_project(pid, state="error", pause_requested=False,error="Chưa hoàn tất chuẩn bị video: "+str(exc))
+        save_project(pid, state="error", pause_requested=False, interrupted_stage='preparing_audio',
+                     error="Chưa hoàn tất chuẩn bị video: "+str(exc))
 
 
 def control_render(pid, action):
@@ -497,6 +501,8 @@ def retry_render(pid):
         ensure_idle(project)
         if pending := project.get('pending_unity_video'):
             return render_project(pid,pending['mode'])
+        if project.get('interrupted_stage') == 'preparing_audio':
+            return render_project(pid, project.get('resume_options', {}).get('render_mode','video'))
         if failed := project.get('failed_plan'):
             return start_plan(pid, auto_render=failed['auto_render'], render_mode=failed['mode'])
         if project['state'] == 'error' and not project['scene_current']:

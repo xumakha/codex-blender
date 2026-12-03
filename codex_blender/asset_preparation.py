@@ -257,7 +257,11 @@ def check_design_assets(brief,design,preparation,root):
         from collections import Counter
         actual=Counter(o['asset'] for o in expanded if o['kind']=='model' and o['name'].split('__R',1)[0] in owned)
         expected=model_counts(requirements[element.requirement_id].objects)
-        if sum(actual.values())<element.count or any(actual[path]<count for path,count in expected.items()):raise ValueError(f'{element.label}: thiếu số lượng thành phần của bộ asset đã chuẩn bị')
+        if sum(actual.values())<element.count or any(actual[path]<count for path,count in expected.items()):
+            missing = {path: count-actual[path] for path,count in expected.items() if actual[path]<count}
+            raise ValueError(f'{element.label}: thiếu số lượng thành phần của bộ asset đã chuẩn bị. '
+                             f'Số instance thiếu theo đường dẫn: {missing}. '
+                             'Giữ cả component không dùng trong cảnh với visible=false, kể cả các biến thể biểu cảm.')
         if bound & {o.name for o in models}:raise ValueError('Mỗi vật thể riêng cần nhóm model riêng, không dùng một nhóm để thay cho nhiều vật thể')
         bound.update(o.name for o in models)
     if bound!={o.name for o in design.objects if o.kind=='model'}:raise ValueError('Cảnh có model ngoài các vật thể/bối cảnh đã yêu cầu')

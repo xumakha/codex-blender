@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import struct
 import sys
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -12,6 +13,7 @@ from mathutils import Quaternion, Vector
 from geometry import expand_objects
 from render_scene import add_object
 from rigging import build_rigs
+from codex_blender.jobs import write_json
 
 
 def read_glb(path):
@@ -105,7 +107,8 @@ def bake(item, assets):
         document, _ = read_glb(output)
         previous.update(spatial=spatial, spatial_version=2, rig_geometry=rig_geometry, validation=validation,
                         node_aliases=exported_node_aliases(document, authored_names))
-        sidecar.write_text(json.dumps(previous, ensure_ascii=False, indent=2), encoding='utf-8')
+        write_json(output.with_name('assembly.json'), {'objects': item['objects'], 'rigs': item['rigs']})
+        write_json(sidecar, previous)
         print('Updated spatial metadata only:', item['name'], flush=True)
         return
     axes = {}
@@ -160,26 +163,31 @@ def bake(item, assets):
             obj.animation_data_clear()
     scene.frame_set(1)
     bpy.context.view_layer.update()
-    partial = output.with_name('assembly.partial.glb')
-    bpy.ops.export_scene.gltf(filepath=str(partial), export_format='GLB',
-                              export_animations=False, export_skins=True, use_selection=True)
-    partial.replace(output)
-    document, _ = read_glb(output)
+    partial = output.with_name(f'assembly.{uuid.uuid4().hex}.partial.glb')
+    try:
+        bpy.ops.export_scene.gltf(filepath=str(partial), export_format='GLB',
+                                  export_animations=False, export_skins=True, use_selection=True)
+        document, _ = read_glb(partial)
+        aliases = exported_node_aliases(document, authored_names)
+        partial.replace(output)
+    finally:
+        partial.unlink(missing_ok=True)
     metadata = {'name': item['name'], 'bounds': bounds, 'bone_axes': axes, 'validation': validation,
-                'node_aliases': exported_node_aliases(document, authored_names),
+                'node_aliases': aliases,
                 'spatial': spatial, 'spatial_version':2, 'rig_geometry': rig_geometry,
                 'nodes': [obj['name'] for obj in objects],
                 'node_defaults': {obj['name']: {'visible': obj.get('visible', True),
                     'opacity': obj.get('opacity', 1)} for obj in objects},
                 'rigs': {rig['name']: [bone['name'] for bone in rig['bones']] for rig in item['rigs']}}
-    output.with_suffix('.unity.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf-8')
-    output.with_name('assembly.json').write_text(json.dumps(
-        {'objects': item['objects'], 'rigs': item['rigs']}, ensure_ascii=False, indent=2), encoding='utf-8')
+    write_json(output.with_name('assembly.json'), {'objects': item['objects'], 'rigs': item['rigs']})
+    write_json(output.with_suffix('.unity.json'), metadata)
     print('Unity reusable asset:', item['name'], str(output), flush=True)
 
 
 if __name__ == '__main__':
     args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else sys.argv[1:]
     request = json.loads(Path(args[0]).read_text(encoding='utf-8'))
-    for item in request['assets']:
+    for completed, item in enumerate(request['assets'], start=1):
         bake(item, Path(request['source_library']))
+        if request.get('progress'):
+            write_json(Path(request['progress']), {'token': request['token'], 'completed': completed})

@@ -5,6 +5,20 @@ from pathlib import Path
 from .jobs import write_json
 
 
+REVIEW_POLICY = 2
+FUNCTIONAL_REVIEW = """
+Approve when the main object is recognizable and the intended action or state change reads.
+Simple stylized shapes, short poses, color changes, and before/after cuts count when they convey
+the requested action. Judge the sequence as a whole. A sampled frame can miss part of an action.
+Only mark issues when the evidence shows a wrong or missing required object, an absent, incorrect
+or unreadable main action, or a clear contact, connection or staging defect that changes how it works.
+If the object and action still read, record minor shape, size, color, angle, expression or contact
+refinements as warnings. A recognizable small detail need not be realistic or shown from the best angle.
+Use warnings for uncertainty between sample times. Do not invent extra steps, decorative details,
+exact proportions or counts unless the brief requires them or the function depends on them.
+"""
+
+
 class VisualReviewPending(RuntimeError):
     pass
 
@@ -45,23 +59,35 @@ def inspect_frames(pid, draft, root, task, images, folder, stage, planner, *, bl
     folder.mkdir(parents=True, exist_ok=True)
     evidence = {'task': task, 'images': [{'path': str(path),
         'sha256': hashlib.sha256(path.read_bytes()).hexdigest()} for path in images]}
-    key = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
-    target = folder/(key+'.json')
-    if target.exists():
-        saved = json.loads(target.read_text(encoding='utf-8'))
-        if saved.get('status') in {'approved', 'failed'}:
-            value = PreviewReview.model_validate(saved['review'])
-            if value.issues and block:
-                raise ValueError('Visual review: '+'; '.join(value.issues)+f'. Preview: {folder}')
-            return value
-    write_json(target, {**evidence, 'status': 'pending', 'policy': 1})
+    def record_path(data):
+        return folder/(hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()+'.json')
+    legacy = record_path(evidence)
+    evidence['policy'] = REVIEW_POLICY
+    target = record_path(evidence)
+    decisions = []
+    for path in (target, legacy):
+        try:
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            if saved.get('status') not in {'approved', 'failed'}:
+                continue
+            human = saved.get('reviewer') == 'human'
+            if path == target or human or saved['status'] == 'approved':
+                decisions.append((human, PreviewReview.model_validate(saved['review'])))
+        except (OSError, ValueError, KeyError):
+            continue
+    if decisions:
+        _, value = max(decisions, key=lambda decision: decision[0])
+        if value.issues and block:
+            raise ValueError('Visual review: '+'; '.join(value.issues)+f'. Preview: {folder}')
+        return value
+    write_json(target, {**evidence, 'status': 'pending'})
     if not images:
         raise VisualReviewPending(f'Chưa có ảnh thật để duyệt. Preview: {folder}')
     try:
         review = planner(pid, draft, root, PreviewReview, task, REVIEW,
                          stage, images=images, attempts=1, timeout_seconds=180)
     except (ValueError, RuntimeError, OSError) as exc:
-        write_json(target, {**evidence, 'status': 'pending', 'error': str(exc), 'policy': 1})
+        write_json(target, {**evidence, 'status': 'pending', 'error': str(exc)})
         raise VisualReviewPending(f'Chưa duyệt được hình ảnh; giữ preview để kiểm tra: {folder}. {exc}') from exc
     write_json(target, {**evidence, 'status': 'failed' if review.issues else 'approved',
                         'review': review.model_dump(mode='json'), 'policy': 1})
@@ -71,9 +97,22 @@ def inspect_frames(pid, draft, root, task, images, folder, stage, planner, *, bl
 
 
 def review_prepared_shot(pid, draft, root, plan, brief, design, folder, validate, planner):
-    from .director import ShotDesign, DESIGN, preview_visibility_warnings
+    from .director import preview_visibility_warnings
+    from .shot_repairs import ShotVisualRepair, INSTRUCTIONS, apply_repair, repair_context
     attempts = 1+(draft.max_repair_attempts if draft.auto_repair else 0)
-    for attempt in range(attempts):
+    start = 0
+    for attempt in range(attempts-1):
+        work = folder/f'attempt-{attempt:02d}'
+        try:
+            previous = json.loads((work/'failure.json').read_text(encoding='utf-8'))
+            if previous['design'] != design.model_dump(mode='json'):
+                break
+            repaired = type(design).model_validate_json((work/'repaired-design.json').read_text(encoding='utf-8'))
+            validate(repaired)
+        except (OSError, ValueError, KeyError):
+            break
+        design, start = repaired, attempt+1
+    for attempt in range(start, attempts):
         work = folder/f'attempt-{attempt:02d}'
         report, images = cached_shot_preview(work, root, plan, brief, design, draft.samples)
         warnings = preview_visibility_warnings(brief, report)
@@ -87,12 +126,18 @@ def review_prepared_shot(pid, draft, root, plan, brief, design, folder, validate
             write_json(work/'failure.json', {'error': str(exc), 'design': design.model_dump(mode='json')})
             if attempt+1 == attempts:
                 raise ValueError(f'{brief.title}: {exc}. Đã giữ các cảnh đạt và preview lỗi.') from exc
-            design = planner(pid, draft, root, ShotDesign,
-                {'shot': brief.model_dump(mode='json'), 'previous_design': design.model_dump(mode='json'),
-                 'repair_feedback': {'error': str(exc)}, 'prompt': draft.prompt},
-                DESIGN+'\nRepair ONLY the demonstrated defects of this shot; preserve all other components, '
-                'rigs, timings and bindings. Return the complete edited shot JSON.',
-                'shot-'+folder.name+f'-visual-repair-{attempt+1}', validate,
-                images=images, attempts=1, timeout_seconds=180)
+            def validate_patch(patch):
+                repaired = apply_repair(design, patch)
+                if repaired == design:
+                    raise ValueError('Bản sửa phải điều chỉnh cảnh để xử lý vấn đề đã thấy trong ảnh.')
+                validate(repaired)
+            patch = planner(pid, draft, root, ShotVisualRepair,
+                {'shot': brief.model_dump(mode='json'), 'previous_design': repair_context(design),
+                 'preview': report, 'repair_feedback': {'error': str(exc),'repair_attempt':attempt},
+                 'prompt': draft.prompt}, INSTRUCTIONS,
+                'shot-'+folder.name+f'-visual-repair-{attempt+1}', validate_patch,
+                images=images, attempts=2, timeout_seconds=300)
+            design=apply_repair(design,patch)
             validate(design)
+            write_json(work/'repaired-design.json',design.model_dump(mode='json'))
     raise AssertionError('Unreachable')

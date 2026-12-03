@@ -176,6 +176,28 @@ class PlannerCallsTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(studio.read_project(self.pid)['planner_usage']['calls'], 1)
 
+    def test_nonzero_cli_exit_still_validates_and_saves_complete_output(self):
+        seen = []
+
+        def write_then_exit(command, **kwargs):
+            self.successful(command, **kwargs)
+            return subprocess.CompletedProcess(command, 1)
+
+        with patch.object(director.subprocess, 'run', side_effect=write_then_exit) as worker:
+            self.assertEqual(self.call(seen.append), self.design)
+            self.assertEqual(self.call(), self.design)
+        worker.assert_called_once()
+        self.assertEqual(seen, [self.design])
+
+    def test_damaged_stage_checkpoint_is_replaced_by_validated_output(self):
+        with patch.object(director.subprocess, 'run', side_effect=self.successful) as worker:
+            self.call()
+            saved = next(studio.project_path(self.pid).glob('generate-box-*-checkpoint.json'))
+            saved.write_text('{"objects":', encoding='utf-8')
+            self.assertEqual(self.call(), self.design)
+            self.assertEqual(self.call(), self.design)
+        self.assertEqual(worker.call_count, 2)
+
     def test_cached_response_rehydrates_incremental_state_before_validation(self):
         captured=[]
         def capture(raw):
@@ -197,6 +219,26 @@ class PlannerCallsTests(unittest.TestCase):
         data = json.loads((studio.project_path(self.pid)/'planner-usage.json').read_text(encoding='utf-8'))
         self.assertTrue(data['calls'][0]['timed_out'])
         self.assertEqual(data['summary']['unknown_usage_calls'], 1)
+
+    def test_visual_repair_retries_empty_timed_out_output_and_keeps_checkpoint(self):
+        from codex_blender.shot_repairs import ShotVisualRepair
+        value = ShotVisualRepair(object_edits=[{'name': 'box', 'location': [0, 0, 1]}])
+        def timeout(command, **kwargs):
+            Path(command[command.index('-o')+1]).touch()
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+        def success(command, **kwargs):
+            Path(command[command.index('-o')+1]).write_text(value.model_dump_json(), encoding='utf-8')
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(director.subprocess, 'run', side_effect=[None]) as worker:
+            worker.side_effect = lambda command, **kw: (timeout if worker.call_count == 1 else success)(command, **kw)
+            for _ in range(2):
+                result = director.call_planner(self.pid, self.draft, self.root, ShotVisualRepair,
+                    {'repair_feedback': {'error': 'Box floats'}}, 'Place the box.',
+                    'shot-01-visual-repair-1', attempts=1, timeout_seconds=120)
+                self.assertEqual(result, value)
+            self.assertEqual(worker.call_count, 2)
+            self.assertIn('model="gpt-6.1-terra"', worker.call_args_list[0].args[0])
+            self.assertIn('model="gpt-6.1-sol"', worker.call_args_list[1].args[0])
 
     def test_stage_timeout_caps_the_global_wait_and_keeps_explicit_shorter_limit(self):
         for global_timeout,expected in [('1800',180),('30',30)]:

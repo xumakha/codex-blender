@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import shutil
+import uuid
 
 from . import config
 from .jobs import write_json
@@ -38,12 +39,41 @@ def _run_bakes(items, root, work):
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     request = work / 'unity-assets-request.json'
-    write_json(request, {'source_library': str(root), 'assets': items})
-    with (work / 'unity-assets-blender.log').open('a', encoding='utf-8') as log:
-        subprocess.run(config.blender_command() + [str(config.ROOT / 'codex_blender/bake_unity_assets.py'),
-            '--', str(request)], cwd=config.ROOT, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
-            stdout=log, stderr=log, check=True, timeout=900,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+    log_path = work / 'unity-assets-blender.log'
+    progress_path = work / 'unity-assets-progress.json'
+    command = config.blender_command() + [str(config.ROOT / 'codex_blender/bake_unity_assets.py'),
+                                         '--', str(request)]
+    pending = list(items)
+    for attempt in range(2):
+        token = uuid.uuid4().hex
+        write_json(request, {'source_library': str(root), 'assets': pending,
+                             'progress': str(progress_path.resolve()), 'token': token})
+        try:
+            with log_path.open('a', encoding='utf-8') as log:
+                subprocess.run(command, cwd=config.ROOT, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                               stdout=log, stderr=log, check=True, timeout=900,
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            return
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+            try:
+                progress = json.loads(progress_path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                progress = {}
+            if progress.get('token') == token:
+                pending = pending[progress.get('completed', 0):]
+            if not pending:
+                return  # Blender recorded every completed export before exiting.
+            if isinstance(exc, subprocess.TimeoutExpired) and not attempt:
+                continue
+            if isinstance(exc, subprocess.TimeoutExpired):
+                detail = 'Blender vượt thời gian chờ khi chuẩn bị asset Unity.'
+            else:
+                with log_path.open('rb') as log:
+                    log.seek(max(0, log_path.stat().st_size - 6000))
+                    lines = log.read().decode('utf-8', 'replace').strip().splitlines()
+                detail = lines[-1] if lines else f'Blender thoát với mã {exc.returncode}.'
+            raise RuntimeError(f"Chưa chuẩn bị được asset Unity {pending[0]['name']}. {detail} "
+                               f'Asset đã xong được giữ lại. Xem {log_path}') from exc
 
 
 def repair_scene_node_metadata(scene, root, work):

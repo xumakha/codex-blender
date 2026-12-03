@@ -7,6 +7,27 @@ from codex_blender.asset_generation import generation_context
 
 
 class GenerationContextTests(unittest.TestCase):
+    def test_compact_recipe_round_trips_geometry_rig_and_motion_without_changing_library(self):
+        import copy
+        from codex_blender.asset_context import compact_model
+        from codex_blender.models import Object, Rig
+        objects = [Object(name='root', kind='empty'),
+                   Object(name='part', kind='model', asset='part.glb', parent='root',
+                          location=(1, 2, 3), asset_pivot=(.1, 0, 0), visible=False,
+                          opacity=0, recolor='#ABCDEF', keyframes=[{'time':1, 'rotation':[0, 0, 30]}])]
+        rig = Rig(name='rig', root='root', bones=[{'name':'hinge', 'head':[0, 0, 0],
+                                                'tail':[0, 0, 1], 'objects':['part']}])
+        model = dict(path='assembly.glb', prepared_assembly={
+            'objects':[obj.model_dump(mode='json') for obj in objects],
+            'rigs':[rig.model_dump(mode='json')]})
+        before = copy.deepcopy(model)
+        compact = compact_model(model)
+        recipe = compact['prepared_assembly']
+        self.assertEqual([Object.model_validate(obj) for obj in recipe['objects']], objects)
+        self.assertEqual([Rig.model_validate(item) for item in recipe['rigs']], [rig])
+        self.assertLess(len(json.dumps(compact)), len(json.dumps(model)) * .7)
+        self.assertEqual(model, before)
+
     def test_large_library_retrieves_relevant_candidates_and_mesh_details(self):
         models=[{'path':f'character-{i}.glb','name':'Unrelated character',
                  'prepared_assembly':{'objects':['x'*20000]}} for i in range(500)]

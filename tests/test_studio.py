@@ -215,6 +215,8 @@ class StudioTests(unittest.TestCase):
                 from tests.screenplay_fixtures import screenplay_value
                 value=ScreenplayPlan(title='The blue box turns around',project_name='HỘP XANH',duration=12,style='Library',shots=[{'title':'Rotate','start':0,'end':12,'setting':'Studio','actions':['Rotate the box'],'elements':[{'id':'box','label':'Box','source':'Hộp xanh','role':'prop','appearance':'Blue box','construction':'asset','requirement_id':'box'}]}])
                 task=json.loads(kwargs['input'].split('INPUT:\n',1)[1])
+                if output.name.startswith('screenplay-outline-'):
+                    captured['screenplay']=task
                 value=screenplay_value(value,'Hộp xanh',task,output.name.rsplit('-',1)[0])
             else:
                 value=ShotDesign(ground=False,objects=[{'name':'box','kind':'model','asset':'box.glb','keyframes':[{'time':12,'rotation':[0,0,90]}]}],bindings=[{'action_index':0,'objects':['box'],'elements':['box'],'start':0,'end':12}],element_bindings=[{'element_id':'box','objects':['box']}])
@@ -235,9 +237,11 @@ class StudioTests(unittest.TestCase):
         self.assertIn('art-direction references',captured['task'])
         self.assertEqual(saved['draft']['scene']['shots'][0]['objects'][0]['name'],'box')
         self.assertEqual(saved['draft']['duration'],12)
+        voice_task=captured['screenplay']
+        self.assertEqual(voice_task['preferred_voice_id'],audio.ELEVENLABS_VOICE_ID)
+        self.assertIn(audio.ELEVENLABS_VOICE_ID,{voice['id'] for voice in voice_task['voices']})
         task=json.loads(captured['task'].split('INPUT:\n',1)[1])
-        self.assertEqual(task['preferred_voice_id'],audio.ELEVENLABS_VOICE_ID)
-        self.assertIn(audio.ELEVENLABS_VOICE_ID,{voice['id'] for voice in task['voices']})
+        self.assertNotIn('support_assets',task)
         self.assertNotIn('duration',task)
         self.assertNotIn('script',task)
         rendered=studio.scene_for_render(studio.Draft.model_validate(saved['draft']))

@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,25 @@ from codex_blender.models import SceneSpec, Shot, Object, Camera, Keyframe, Node
 
 
 class UnityBackendTests(unittest.TestCase):
+    def test_bake_timeout_retries_only_unfinished_assemblies(self):
+        from codex_blender import unity_assets
+        work = self.root / 'bake-work'
+        items = [{'name': 'Complete'}, {'name': 'Pending'}]
+        batches = []
+
+        def bake(command, **kwargs):
+            request = json.loads(Path(command[-1]).read_text(encoding='utf-8'))
+            batches.append(request['assets'])
+            if len(batches) == 1:
+                jobs.write_json(Path(request['progress']), {'token': request['token'], 'completed': 1})
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(unity_assets.config, 'blender_command', return_value=['blender']), \
+             patch.object(unity_assets.subprocess, 'run', side_effect=bake):
+            unity_assets._run_bakes(items, self.assets, work)
+        self.assertEqual(batches, [items, items[1:]])
+
     def test_missing_node_recovers_then_retries_same_output(self):
         with patch.object(unity_backend,'_render_once',side_effect=[RuntimeError('Missing asset node: hinge'),None]) as render, \
              patch('codex_blender.unity_assets.repair_scene_node_metadata',return_value=['assembly.glb']) as repair, \

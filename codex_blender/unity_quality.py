@@ -9,8 +9,10 @@ from pydantic import Field
 from .models import Model, ShotBrief, VideoPlan, Camera, Keyframe, NodeTrack
 from .jobs import write_json
 from .unity_planner import UnityLayout, UnityLayouts, Placement, PlacementTransform, Label, build_scene
+from .visual_validation import FUNCTIONAL_REVIEW
 
-REVISION = 3
+REVISION = 4
+ACCEPTED_REVISIONS = {1, 2, 3, REVISION}
 VISUAL_REVISION = 1  # A policy change must not invalidate geometry/preview checkpoints.
 
 
@@ -125,7 +127,7 @@ def repair_task(plan, layout, issues, catalog):
                                for name,item in catalog.items() if name in used}}
 
 
-REVIEW = '''Review the ACTUAL Unity frames and their timestamps against THIS shot's intent.
+REVIEW = FUNCTIONAL_REVIEW + '''Review the ACTUAL Unity frames and their timestamps against THIS shot's intent.
 Simple stylized shapes are acceptable; correct function and readable action are required.
 issues block a wrong primary silhouette/identity, missing required parts, disconnected mechanisms,
 unsupported primary subjects, broken hand/prop contact, hidden main action, or a visible contradiction
@@ -237,7 +239,7 @@ def _seed_presence(path, root, draft):
         folder = policy_path.parent
         try:
             revision=json.loads(policy_path.read_text(encoding='utf-8')).get('revision')
-            if revision not in {1,2,REVISION}:
+            if revision not in ACCEPTED_REVISIONS:
                 continue
             job = json.loads((folder/'preview-job.json').read_text(encoding='utf-8'))['id']
             source = SceneSpec.model_validate_json((job_path(job)/'scene.json').read_text(encoding='utf-8'))
@@ -361,7 +363,7 @@ def review_scene(pid, draft, scene, catalog, root):
             saved = json.loads(approved.read_text(encoding='utf-8'))
         except (OSError,ValueError):
             saved = {}
-        if saved.get('revision') in {1, 2, REVISION} and saved.get('visual_key') == key:
+        if saved.get('revision') in ACCEPTED_REVISIONS and saved.get('visual_key') == key:
             update(pid,'unity_quality',len(scene.shots),len(scene.shots),'Unity: dùng lại bố cục và diễn hoạt đã kiểm tra')
             studio.save_project(pid,unity_quality={'checked':len(scene.shots),'failed_shots':[],
                 'report':str(folder/'review.json'),'cached':True})
@@ -395,7 +397,7 @@ def review_scene(pid, draft, scene, catalog, root):
                 if [row.shot_index for row in value.shots] != [index]:
                     raise ValueError('Review must preserve the supplied shot index')
             presence = path/'unity-quality'/'presence-cache'/(_presence_key(scene,index,root,plan)+'.json')
-            if presence.exists() and json.loads(presence.read_text(encoding='utf-8')).get('revision') == REVISION:
+            if presence.exists() and json.loads(presence.read_text(encoding='utf-8')).get('revision') in ACCEPTED_REVISIONS:
                 row = ShotReview.model_validate(json.loads(presence.read_text(encoding='utf-8'))['review'])
                 review = UnityQualityReview(shots=[row])
                 validate_review(review)

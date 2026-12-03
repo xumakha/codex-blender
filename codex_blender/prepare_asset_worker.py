@@ -127,7 +127,10 @@ def main(options):
     center=(lo+hi)/2;radius=max((hi-lo).length/2,.15)
     scene=bpy.context.scene;scene.render.engine='CYCLES';scene.cycles.samples=4
     configure_cycles_device(scene)
-    scene.cycles.use_denoising=True;scene.render.resolution_x=256;scene.render.resolution_y=256
+    preview_resolution=options.get('preview_resolution',256)
+    if type(preview_resolution) is not int or not 128<=preview_resolution<=1024:
+        raise ValueError('Asset preview resolution must be an integer from 128 to 1024')
+    scene.cycles.use_denoising=True;scene.render.resolution_x=preview_resolution;scene.render.resolution_y=preview_resolution
     scene.render.resolution_percentage=100;scene.render.image_settings.file_format='PNG'
     scene.world=bpy.data.worlds.new('Preview world');scene.world.use_nodes=True
     scene.world.node_tree.nodes['Background'].inputs[0].default_value=(.22,.22,.22,1)
@@ -137,12 +140,17 @@ def main(options):
         lamp=bpy.context.object;lamp.data.energy=power*radius**2;lamp.data.shape='DISK';lamp.data.size=radius*4;R.track(lamp,center)
     bpy.ops.object.camera_add(location=center+Vector((3,-7,2.8)).normalized()*radius*3.8)
     camera=bpy.context.object;camera.data.lens=45;R.track(camera,center);scene.camera=camera
+    # Preserve the authored projection for comparisons: perspective can make
+    # identical instances at different heights appear to have different sizes.
+    if design.get('camera',{}).get('projection')=='orthographic':
+        camera.data.type='ORTHO';camera.data.ortho_scale=radius*2.2
     scene.render.filepath=str(folder/'preview.png')
     bpy.ops.wm.save_as_mainfile(filepath=str(folder/'assembly.blend'))
     render_still(scene)
     # A side view exposes disconnected interfaces and false solid containers
     # hidden by a hero angle. Keep the original preview and editable blend.
-    camera.location = center+Vector((1,0,.12)).normalized()*radius*3.8
+    # A slight front offset keeps adjacent assemblies visible in the side view.
+    camera.location = center+Vector((1,-.65,.12)).normalized()*radius*3.8
     R.track(camera,center)
     scene.render.filepath=str(folder/'preview-side.png')
     render_still(scene)
