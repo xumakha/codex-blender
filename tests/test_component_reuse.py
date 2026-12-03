@@ -6,6 +6,14 @@ from codex_blender.asset_preparation import model_counts
 
 
 class ComponentReuseTests(unittest.TestCase):
+    def test_custom_geometry_is_shared_across_names_materials_and_sizes(self):
+        first=Object(name='first',kind='mesh',mesh={'revolve':{'profile':[[0,0],[1,0],[1,1]]}}).model_dump(mode='json')
+        second={**first,'name':'second','color':'#ABCDEF','scale':[2,3,4]}
+        self.assertEqual(primitive_key(first),primitive_key(second))
+        instance=Object.model_validate(reuse_prototype(second,'shared/custom.glb'))
+        self.assertIsNone(instance.mesh)
+        self.assertEqual(instance.recolor,'#ABCDEF')
+
     def test_particles_share_geometry_despite_color_size_and_motion_groups(self):
         particles=[Object(name=f'particle_{i}',kind='sphere',color='#ff0000' if i%2 else '#00ffff',
                           location=(i,0,1),scale=(i+1,1,1)).model_dump(mode='json') for i in range(48)]

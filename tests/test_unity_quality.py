@@ -69,7 +69,7 @@ class UnityQualityTests(unittest.TestCase):
         self.scene.warnings=[f'Existing note {i}' for i in range(30)]
         def planner(pid,draft,root,schema,task,instructions,*args,**kwargs):
             self.assertIs(schema,quality.UnityQualityReview)
-            self.assertIn('correct required objects are sufficient',instructions)
+            self.assertIn('correct function and readable action are required',instructions)
             return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],
                 issues=[],warnings=['Hand contact and stepping could be improved'])])
         with patch('codex_blender.director.call_planner',side_effect=planner) as calls:
@@ -80,7 +80,7 @@ class UnityQualityTests(unittest.TestCase):
         self.assertEqual(len(result.warnings),30)
         self.assertTrue(list(self.root.rglob('approved.json')))
 
-    def test_existing_strict_reviews_are_reclassified_once_without_rerender_or_geometry_changes(self):
+    def test_policy_upgrade_rechecks_actual_images_without_changing_geometry(self):
         key=quality.visual_key(self.scene,self.assets)
         folder=self.root/'unity-quality'/key;folder.mkdir(parents=True)
         previous=quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=i,
@@ -88,17 +88,17 @@ class UnityQualityTests(unittest.TestCase):
         (folder/'review.json').write_text(previous.model_dump_json())
         original_bytes=self.model.read_bytes()
         def planner(pid,draft,root,schema,task,instructions,*args,**kwargs):
-            self.assertIn('existing_reviews',task)
-            self.assertEqual(kwargs['images'],[])
-            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=i,
-                warnings=['Minor foot and hand contact']) for i in range(2)])
+            self.assertIn('samples',task)
+            self.assertEqual(len(kwargs['images']),1)
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],
+                warnings=['Minor foot and hand contact'])])
         with patch('codex_blender.director.call_planner',side_effect=planner) as calls:
             result=quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
             quality.review_scene('project',self.draft,result,self.catalog,self.assets)
-        calls.assert_called_once()
+        self.assertEqual(calls.call_count,2)
         self.assertEqual(self.model.read_bytes(),original_bytes)
         self.assertEqual(result.shots,self.scene.shots)
-        self.assertTrue((folder/'review-strict.json').exists())
+        self.assertTrue((folder/'review-policy.json').exists())
         self.assertTrue((folder/'approved.json').exists())
 
     def test_repairs_failed_shot_only_rechecks_it_and_preserves_narration_and_motion(self):
@@ -106,7 +106,7 @@ class UnityQualityTests(unittest.TestCase):
         def planner(pid,draft,root,schema,task,*args,**kwargs):
             if schema is quality.UnityShotRepair:
                 self.assertEqual(task['shot_index'],1)
-                self.assertNotIn('rig_geometry',str(task))
+                self.assertIn('motion_geometry',task)
                 self.assertEqual(kwargs['timeout_seconds'],180)
                 self.assertEqual(len(kwargs['images']),1)
                 fixed=Camera.model_validate(task['previous']['camera'])

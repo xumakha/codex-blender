@@ -1,0 +1,1 @@
+Record the requirement, named parts, coordinate space, measured evidence, sampled times, preview paths, remaining uncertainty and targeted repair. Preserve sources and approved shots. Checks not performed must remain NOT_TESTED. Geometry checks and image inspection are separate evidence; neither proves continuous collision-free movement.

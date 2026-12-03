@@ -1,0 +1,9 @@
+{
+  "id": "mechanical-animation",
+  "version": 1,
+  "description": "Functional moving parts, pivot axes and linked motion",
+  "references": [
+    "validation.md",
+    "pivots-and-grips.md"
+  ]
+}

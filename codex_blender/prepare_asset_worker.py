@@ -4,7 +4,9 @@ import math
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
+print('Asset worker: importing Blender runtime',flush=True)
 import bpy
+print('Asset worker: Blender '+bpy.app.version_string,flush=True)
 from mathutils import Vector,Matrix
 import render_scene as R
 from render_device import configure_cycles_device, render_still
@@ -103,6 +105,8 @@ def main(options):
     complete=folder/'assembly.glb'
     bpy.ops.export_scene.gltf(filepath=str(complete),export_format='GLB',use_selection=True,export_animations=False,export_skins=True,export_apply=True)
     recipe={'objects':prototypes,'rigs':design['rigs']}
+    if design.get('component_repairs'):
+        recipe['component_repairs']=design['component_repairs']
     (folder/'assembly.json').write_text(json.dumps(recipe,ensure_ascii=False,indent=2),encoding='utf-8')
     complete.with_suffix('.asset.json').write_text(json.dumps({'name':options['name'],'description':design['description'],
         'source':'blender','tags':['auto-prepared','assembly',options['requirement']],
@@ -116,6 +120,10 @@ def main(options):
     if not points:
         raise ValueError('No exportable geometry in assembly')
     lo=Vector([min(p[i] for p in points) for i in range(3)]);hi=Vector([max(p[i] for p in points) for i in range(3)])
+    metadata_path=complete.with_suffix('.asset.json')
+    metadata=json.loads(metadata_path.read_text(encoding='utf-8'))
+    metadata.update(dimensions=[b-a for a,b in zip(lo,hi)], local_bounds=[list(lo),list(hi)])
+    metadata_path.write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding='utf-8')
     center=(lo+hi)/2;radius=max((hi-lo).length/2,.15)
     scene=bpy.context.scene;scene.render.engine='CYCLES';scene.cycles.samples=4
     configure_cycles_device(scene)
@@ -131,6 +139,16 @@ def main(options):
     camera=bpy.context.object;camera.data.lens=45;R.track(camera,center);scene.camera=camera
     scene.render.filepath=str(folder/'preview.png')
     bpy.ops.wm.save_as_mainfile(filepath=str(folder/'assembly.blend'))
+    render_still(scene)
+    # A side view exposes disconnected interfaces and false solid containers
+    # hidden by a hero angle. Keep the original preview and editable blend.
+    camera.location = center+Vector((1,0,.12)).normalized()*radius*3.8
+    R.track(camera,center)
+    scene.render.filepath=str(folder/'preview-side.png')
+    render_still(scene)
+    camera.location = center+Vector((1,-1,4)).normalized()*radius*3.8
+    R.track(camera,center)
+    scene.render.filepath=str(folder/'preview-top.png')
     render_still(scene)
     (folder/'result.json').write_text(json.dumps(recipe,ensure_ascii=False,indent=2),encoding='utf-8')
     print('PREPARED',options['requirement'],len(component_paths),'parts',flush=True)

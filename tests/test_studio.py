@@ -21,6 +21,9 @@ class StudioTests(unittest.TestCase):
         config.OUTPUTS.mkdir(exist_ok=True)
 
     def setUp(self):
+        self.enterContext(patch('codex_blender.runtime_skills.context_for', return_value=''))
+        self.enterContext(patch('codex_blender.visual_validation.review_prepared_shot',
+            side_effect=lambda pid,draft,root,plan,brief,design,*args: (design, [])))
         config.OUTPUTS.mkdir(exist_ok=True)
         self.tmp=tempfile.TemporaryDirectory(dir=config.ROOT/"outputs")
         self.root=Path(self.tmp.name)

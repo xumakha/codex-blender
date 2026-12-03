@@ -13,6 +13,9 @@ from tests.test_planner_policy import AVAILABLE
 
 class PlannerCallsTests(unittest.TestCase):
     def setUp(self):
+        # Model routing tests isolate knowledge selection; its planner/cache
+        # integration is exercised in test_runtime_skills.
+        self.enterContext(patch('codex_blender.runtime_skills.context_for', return_value=''))
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(self.temp)/'assets'
         self.root.mkdir()

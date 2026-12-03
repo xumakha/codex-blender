@@ -54,7 +54,7 @@ def compile_motions(objects,motions,rigs=()):
         for part in parts:
             if (subtree(part)-{part}) & set(parts):raise ValueError('Do not select both a component and its descendant')
             for rig in rigs:
-                bound={name for bone in rig['bones'] for name in bone['objects']}
+                bound={name for bone in rig['bones'] for name in [*bone['objects'],*bone.get('attachments',[])]}
                 if bound & subtree(part) and rig['root'] not in subtree(part):
                     raise ValueError('Move the complete rig group, not a bone-bound component')
         start,end=motion['start'],motion['end']

@@ -1,0 +1,50 @@
+"""Human review of retained actual frames, scoped to a local project's evidence."""
+import hashlib
+import json
+from pathlib import Path
+from .jobs import write_json
+
+
+def record_path(project, name):
+    path=(project/name).resolve()
+    if (not path.is_relative_to(project.resolve()) or path.parent.name!='visual-review'
+            or path.suffix!='.json' or not path.is_file()):
+        raise ValueError('Không tìm thấy nhận xét hình ảnh của dự án')
+    return path
+
+
+def evidence_image(record, index, project, assets):
+    path=Path(record['images'][index]['path']).resolve()
+    if (not any(path.is_relative_to(root.resolve()) for root in (project, assets))
+            or path.suffix.lower() not in {'.png','.jpg','.jpeg'} or not path.is_file()):
+        raise ValueError('Ảnh preview nằm ngoài dữ liệu dự án')
+    if hashlib.sha256(path.read_bytes()).hexdigest()!=record['images'][index]['sha256']:
+        raise ValueError('Ảnh đã thay đổi; cần chạy lại bước preview')
+    return path
+
+
+def list_reviews(project):
+    rows=[]
+    for path in project.rglob('visual-review/*.json'):
+        value=json.loads(path.read_text(encoding='utf-8'))
+        rows.append({'record':path.relative_to(project).as_posix(),'status':value.get('status'),
+                     'review':value.get('review'), 'error':value.get('error'),
+                     'image_count':len(value.get('images',[])),
+                     'reviewer':value.get('reviewer','vision-model')})
+    return rows
+
+
+def decide(project, assets, name, approve, note):
+    path=record_path(project,name)
+    value=json.loads(path.read_text(encoding='utf-8'))
+    if not value.get('images'):
+        raise ValueError('Không thể duyệt khi chưa có ảnh')
+    for index in range(len(value['images'])):
+        evidence_image(value,index,project,assets)
+    note=note.strip()[:2000]
+    if not approve and not note:
+        raise ValueError('Ghi lỗi cần sửa trước khi từ chối')
+    value.update(status='approved' if approve else 'failed',reviewer='human',
+                 review={'issues':[] if approve else [note], 'warnings':[note] if approve and note else []})
+    write_json(path,value)
+    return {'status':value['status'],'reviewer':'human'}

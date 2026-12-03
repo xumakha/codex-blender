@@ -38,7 +38,8 @@ def source_revision() -> str:
     package = Path(__file__).resolve().parent
     digest = hashlib.sha256()
     for path in sorted(package.rglob('*')):
-        if path.is_file() and path.suffix in {'.py','.js','.css','.html'}:
+        if path.is_file() and (path.suffix in {'.py','.js','.css','.html'}
+                              or ('skills' in path.relative_to(package).parts and path.suffix in {'.md','.json'})):
             digest.update(path.relative_to(package).as_posix().encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()[:16]

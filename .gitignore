@@ -11,3 +11,8 @@ studio-data/
 build/
 .cache/font-install/
 .cache/pip/
+.cache/blender-runtime-research/
+.cache/intelligence-*.txt
+.cache/intelligence-*.json
+.cache/intelligence-*.log
+.cache/asset-autosave-*/

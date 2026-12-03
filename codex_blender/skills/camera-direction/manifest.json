@@ -1,0 +1,8 @@
+{
+  "id": "camera-direction",
+  "version": 1,
+  "description": "Subject and motion envelope framing rather than whole-scene bounds",
+  "references": [
+    "validation.md"
+  ]
+}

@@ -3,12 +3,20 @@ import json
 from pathlib import Path
 import re
 import uuid
+import unicodedata
 
 from .config import ASSETS, DATA, assets_dir, asset_path
 from .jobs import write_json
 
 KINDS = {".png": "image", ".jpg": "image", ".jpeg": "image", ".glb": "model",
          ".wav": "audio", ".mp3": "audio", ".m4a": "audio", ".ogg": "audio", ".ttf": "font", ".otf": "font"}
+
+
+def asset_slug(name):
+    """Portable descriptive filenames; the caller adds a unique identity suffix."""
+    value = unicodedata.normalize('NFKD', name.casefold().replace('đ', 'd'))
+    value = value.encode('ascii', 'ignore').decode('ascii')
+    return re.sub(r'[^a-z0-9]+', '-', value).strip('-')[:60].rstrip('-') or 'asset'
 
 
 def settings():
@@ -52,7 +60,8 @@ def catalog(root=None):
         result.append({"path": p.relative_to(root).as_posix(), "name": meta.get("name", p.stem),
                        "kind": KINDS[p.suffix.lower()], "bytes": p.stat().st_size,
                        "source": meta.get("source", "imported"), "description": meta.get("description", ""),
-                       "tags": meta.get("tags", []), "preview": meta.get("preview"),
+                       "tags": meta.get("tags", []), "preview": meta.get("preview") or meta.get('preview_image'),
+                       "preview_images": meta.get('preview_images', []),
                        "component_of": meta.get("component_of"),
                        "asset_id":meta.get('asset_id'),"category":meta.get('category'),
                        "internal":meta.get('internal',False),
@@ -61,6 +70,14 @@ def catalog(root=None):
     # library card. Shared assembly previews are thumbnails, not uploaded images.
     paths={item['path'] for item in result}
     previews={item['preview'] for item in result if item.get('preview')}
+    previews.update(path for item in result for path in item.get('preview_images', []))
+    # Older workers saved these companion views without listing them in metadata.
+    for item in result:
+        if item['kind']=='model' and item.get('preview'):
+            preview=Path(item['preview'])
+            if preview.name=='preview.png':
+                previews.update((preview.parent/name).as_posix()
+                                for name in ('preview-side.png', 'preview-top.png'))
     for item in result:
         item['internal']=bool(item.get('internal') or item.get('component_of') in paths or
                               (item['kind']=='image' and item['path'] in previews))

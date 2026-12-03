@@ -1,0 +1,272 @@
+{
+  "date": "2026-12-03",
+  "method": "Read-only source inspection; no repository code executed, installed, imported or redistributed. tree_sha identifies a Git tree, not a commit. Runtime text/helpers are original implementations.",
+  "repositories": [
+    {
+      "repository": "https://github.com/EL4CTEO/blender-skills",
+      "tree_sha": "e21818b3bc3a27aba73f516722ddc95d82f18854",
+      "license": "MIT",
+      "reviewed_files": [
+        {
+          "path": "README.md",
+          "sha256": "606c18910f0e50f5d5090f4c3c343343db09b12c335d62653d61189fada7b90e"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "d81d0037e3a29a01ccfefaae420d5ba73e905cabf3995700e9075c7205c06cc5"
+        },
+        {
+          "path": "skills/blender-core/SKILL.md",
+          "sha256": "d166fd95f2242272e31f1e0fe42186cc8736a0a1d705360a1b61da9f4a7bc301"
+        },
+        {
+          "path": "skills/blender-core/references/api-changes-5x.md",
+          "sha256": "e34f2e39a97833d75b6177c2e281ff9481405efd88bfd2d67003560f0c421fe1"
+        },
+        {
+          "path": "skills/blender-core/references/bpy-patterns.md",
+          "sha256": "ba7bbc708bf198bdcdfa59d9d41d830a4ae119c24ae9457830b73d9e818e2af8"
+        },
+        {
+          "path": "skills/blender-hardsurface-modeling/SKILL.md",
+          "sha256": "558d18dc0641975d45f80f48c9371c2c0bef1f3c087a2da38cd2738a9659498f"
+        },
+        {
+          "path": "skills/blender-stylized-npr/SKILL.md",
+          "sha256": "78042e1fbfc1e095767e6c84657668c6e051014ab544d595e12016451e8746dd"
+        },
+        {
+          "path": "skills/blender-environment-kits/SKILL.md",
+          "sha256": "11dbeb81d04722bee6413b796546da87761c7460299ab2fb8ae1027e35ec510a"
+        },
+        {
+          "path": "skills/blender-animation/SKILL.md",
+          "sha256": "f2ec65cdf89f36dbf4066223a68e29990d031f1f9bc3a99ec72f14b51c0861d5"
+        },
+        {
+          "path": "skills/blender-character-rigging/SKILL.md",
+          "sha256": "c10ccac932b023af9c3252e2a46b0bb9c8bb2cd706ecfcad0ae3ac8eba0a1a3d"
+        },
+        {
+          "path": "skills/blender-asset-qa/SKILL.md",
+          "sha256": "968e4435eeba040f0952cc335c8e9e7182e1d7008aa4295f202ddb836fa49ec9"
+        },
+        {
+          "path": "skills/blender-asset-qa/scripts/qa_check.py",
+          "sha256": "25622654b48111a350a5b5461c064a7437175e1bde9d2b3c56dcbac8bfcfe1d3"
+        },
+        {
+          "path": "skills/blender-asset-qa/scripts/review_shots.py",
+          "sha256": "3eccdd90612d776eb1e6656f7eba9d9536f9b2644012e7d20f3e260d1f2e553b"
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/aminghaseminia/blender-animation-skill",
+      "tree_sha": "a49faba42745e4ea89f1496f8156f4b82c266f32",
+      "license": "MIT",
+      "reviewed_files": [
+        {
+          "path": "README.md",
+          "sha256": "ea66f211bfccff4890b4f1e8f49091b3559567cf4ead79f3251b93d1bdb360cf"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "e674acaae3f88e8bae034ac5b1337992d04a7ce57b9a7ccc23ec535731cafc44"
+        },
+        {
+          "path": "skills/blender-animation/SKILL.md",
+          "sha256": "dde2e1f5d37ba31279cfa3f78be094f4abaa6b7d4a46f9eab9f0e8e263fdcde1"
+        },
+        {
+          "path": "skills/blender-animation/references/BLENDER-PLAYBOOK.md",
+          "sha256": "3f762c144ea1ab2752ba11136b790c8ba4e02b68a6cb3ad867ffed3fb239451b"
+        },
+        {
+          "path": "skills/blender-animation/references/BLENDER-RECIPES.md",
+          "sha256": "fef6057aee7df6c4f259e57e820c2652dc70b99a61a16097a96170b7cc561dc2"
+        },
+        {
+          "path": "skills/blender-animation/scripts/scene_template.py",
+          "sha256": "d1643c9dbd30e7481dd3190e8460e0629aa3c944d83c129d7e40f305b839e0a2"
+        },
+        {
+          "path": "skills/motion-studio/references/QUALITY-CHECKLIST.md",
+          "sha256": "720dd3dd9004d62193e4cb41336e5b18a882216f3c1955fec08c00855ee7a213"
+        },
+        {
+          "path": "examples/prompts.md",
+          "sha256": "02ee5f7e6db31e7b17dcc03b2b33dca8f63595d942300a1a7864cf88072f52ba"
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/ahujasid/mcp-for-blender",
+      "tree_sha": "b66b87183782b2474d2ef74ab137420c4aadc4ed",
+      "license": "GPL-3.0",
+      "reviewed_files": [
+        {
+          "path": "README.md",
+          "sha256": "bdcb96a35afd66b1f35a9a188969987ef61a59ffdb865dfea30950403ee5fc82"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "8fc319ada2612830085e07327c5531d78b8a188cf6abfef6a7a7279d491d9f9e"
+        },
+        {
+          "path": "pyproject.toml",
+          "sha256": "4e2fb62371a95c97f1c358172674e1ed1ef56d7e920ad4a7ca0a7c5233dcbfb3"
+        },
+        {
+          "path": "src/blender_mcp/guides/bpy.md",
+          "sha256": "f2e7d1ced7fe2fcc3b323bcd102c7064ccdea05a85ab8c2181b41999006cf165"
+        },
+        {
+          "path": "src/blender_mcp/guides/animation.md",
+          "sha256": "c65ee11aa9a35dbbab1717385d24932da63ddc389eea6e81313a50f2b3e03447"
+        },
+        {
+          "path": "src/blender_mcp/guides/scene.md",
+          "sha256": "c3dd5897ad2f5390ca68912b621eb61057dd98cab7ba7986fe93f8f0f0812dcc"
+        },
+        {
+          "path": "src/blender_mcp/guides/rigging.md",
+          "sha256": "a70cbe9894f8f58b648e1ed1cc4c42055ee216547084d96317a73adb7a718755"
+        },
+        {
+          "path": "src/blender_mcp/blender_scripts.py",
+          "sha256": "a567389637dd4d0691e9c2b7e3e86b4a9eccebc7c39678d16dd7bb8d71f8c486"
+        },
+        {
+          "path": "src/blender_mcp/safe_mode.py",
+          "sha256": "0fe7dd606ed1d06195ecb45a9404d1683d8ce0f0804596c2a153ad48eaade6a9"
+        },
+        {
+          "path": "tests/test_snapshot_animation.py",
+          "sha256": "4f1bd87c5d014f384954c7858645e6b16735e4fdc8bdeeb315b46f864fea026b"
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/oh-ashen-one/blender-agent-skills",
+      "tree_sha": "e45ebb2b4ef29eace83572f083daff94c10215a1",
+      "license": "MIT",
+      "reviewed_files": [
+        {
+          "path": "README.md",
+          "sha256": "deea77e77268c159abd9fe387ff98ac88abeaafadf625578874b5ae1ad5fcae4"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "160406e2c9609f51e7a742e1908560ad54e39ee124ffa26bae46da7c78bc7b4c"
+        },
+        {
+          "path": "blender-staged-scene-construction/SKILL.md",
+          "sha256": "bed00098142d5544b8656e7c3f7cd373601c2f80f6867e92d5666a19fc8917d1"
+        },
+        {
+          "path": "blender-staged-scene-construction/references/mesh_checkpoint_pattern.py",
+          "sha256": "314714e375b8ccdb139ece20b8266d53b18e91e34ae0877ba39fc8950f78e124"
+        },
+        {
+          "path": "blender-staged-scene-construction/references/render_preview.py",
+          "sha256": "53cea682f9c9f1ac97ca31d98ef031762bebb8763bf5bf72fd1f1f275ee79fae"
+        },
+        {
+          "path": "blender-rig-verification/SKILL.md",
+          "sha256": "75961ba98ec32366b0832203fa412282b737b4e92beafadef9fa641c809118f0"
+        },
+        {
+          "path": "blender-rig-verification/references/bake_and_verify.md",
+          "sha256": "b4d7bbbf51ec06981ae62ec3728ac7468206515f77bc97897518d4efc2e12e9e"
+        },
+        {
+          "path": "concept-target-visual-gate/SKILL.md",
+          "sha256": "c309a8cb586f50eb502cad782f6821709230ccf2148e99837501073a4440a9fd"
+        },
+        {
+          "path": "concept-target-visual-gate/references/visual_review_ledger.md",
+          "sha256": "28e7e5ad1e937dcd6b989903b9b47664a78321d57b1e96c3eaa930aafe170757"
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/iamducnhat/blender-engineering",
+      "tree_sha": "ed7d0cd68dfcd2f528e1a3ab2f56ec2ba5411aec",
+      "license": "MIT",
+      "reviewed_files": [
+        {
+          "path": "README.md",
+          "sha256": "eff68dc822375b557fc74243618d836b2df3a620b48aab16b61bd75411e2693a"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "47999cde64d6a307353ca1bb95533edd8af7a254b083851aa48010996971b9e6"
+        },
+        {
+          "path": "docs/VALIDATION.md",
+          "sha256": "14d6ba90ab26d4a2bb7a2c333617d38aa742ac042217289edbc392c04c09db65"
+        },
+        {
+          "path": "docs/RESEARCH.md",
+          "sha256": "2f9374e2c89b2d509591b458bb2c79e5dc6dcf17b2747732ec054dc89b673fd1"
+        },
+        {
+          "path": "skills/blender-engineering-modeling/SKILL.md",
+          "sha256": "180da9793649011ee10fce1f8560d76f563701dd1b9ea43789dead302c2ae1d7"
+        },
+        {
+          "path": "skills/blender-engineering-modeling/references/precision.md",
+          "sha256": "9b78b9f25b8a904d6f02bfed796a4988784a147ef830a86a13816af7e27c1965"
+        },
+        {
+          "path": "skills/blender-engineering-modeling/references/revolve.md",
+          "sha256": "317d0202cab2bdbb2530f4701e981118d0e37c52810d63fc9c8d2f6a3f56a091"
+        },
+        {
+          "path": "skills/blender-engineering-modeling/references/qa-recovery.md",
+          "sha256": "9c9c5a5dfbeacfeb892dc9e56486fa428443d20d4b3bb655b9293533723f7fa5"
+        },
+        {
+          "path": "skills/blender-engineering-modeling/assets/geometry-contract.example.json",
+          "sha256": "cb925c87f9477941d4b66cc81613eef43bc4e8681e183e897d3e192a6553df78"
+        },
+        {
+          "path": "skills/blender-engineering-animation/SKILL.md",
+          "sha256": "cb2eec3000e9c8abe7a7714c753ddb609bd23a603797176758ea34e3d44b1982"
+        },
+        {
+          "path": "skills/blender-engineering-animation/references/motion-craft.md",
+          "sha256": "d3f6170d154fb22039ef09a606c9762912e02c7dbeb33225df1b0e1c8e6fde7c"
+        },
+        {
+          "path": "skills/blender-engineering-animation/scripts/blender_animation.py",
+          "sha256": "b90082e00b1f86c01bb8942d8f804bc9794d8fb4f364dd5ee129fb19bf2da862"
+        },
+        {
+          "path": "docs/examples/lantern/build_lantern.py",
+          "sha256": "dd6ec157f9a97a05ef48aff2f1791a9a29c1796030960a5df7df3032efaaea69"
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/libevm/agent-skills",
+      "tree_sha": "cc98ad8cd54fcb1ef365c6b738559f418fddef89",
+      "license": "NOASSERTION",
+      "reviewed_files": [
+        {
+          "path": "README.md",
+          "sha256": "0b688b6bf45fe8125dd75d6ba8a42b808120748dead071e3bc64e16e12d5a539"
+        },
+        {
+          "path": "skills/blender/SKILL.md",
+          "sha256": "98f34945542a9e4a4eaad9328fec64b06cfb315db4f39cc696588b1f2bcf64b6"
+        }
+      ]
+    }
+  ]
+}

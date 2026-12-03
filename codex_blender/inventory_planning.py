@@ -158,7 +158,7 @@ def _catalog_completion(old, fixed, models):
     return ''
 
 
-def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False):
+def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False, geometry_repairs=()):
     """A data/count repair cannot discard an independently valid assembly or rig."""
     if not isinstance(old, dict):
         return
@@ -204,12 +204,18 @@ def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False):
         replacement = current.get(obj.name)
         changed = {key for key, value in previous.items() if key != 'repeat'
                    and (replacement is None or replacement.get(key) != value)}
+        geometry_fields = {'kind','mesh','curve','asset','asset_nodes','color','metallic',
+                           'roughness','recolor','transmission','bevel'}
+        if replacement is not None and obj.name in geometry_repairs and changed <= geometry_fields:
+            continue
         if changed == {'asset_nodes'} and old.get('missing') and obj.kind == 'model':
             from .inventory_geometry import preserves_node_partition
             if preserves_node_partition(previous, fixed['objects'], root):
                 continue
         if replacement is None or changed:
-            raise ValueError('Giữ các component và pivot đã hợp lệ; chỉ bổ sung số lượng cần thiếu.')
+            fields = ', '.join(sorted(changed)) if replacement is not None else 'missing object'
+            raise ValueError('Giữ các component và pivot đã hợp lệ; chỉ bổ sung số lượng cần thiếu. '
+                             +obj.name+': '+fields)
 
 
 class InventorySession:
@@ -474,7 +480,8 @@ class InventorySession:
             if moved & names:
                 raise ValueError('Tên component chuyển sang bị trùng; giữ nguyên assembly đích.')
             for rig in old.get('rigs', []):
-                referenced = {rig['root']} | {name for bone in rig['bones'] for name in bone['objects']}
+                referenced = {rig['root']} | {name for bone in rig['bones']
+                                              for name in [*bone['objects'],*bone.get('attachments',[])]}
                 if referenced & moved:
                     raise ValueError('Không tách component khỏi rig đang có; cần sửa toàn bộ rig tương ứng.')
             subtree = [obj for obj in old['objects'] if obj['name'] in moved]

@@ -1,0 +1,5 @@
+# visual-validation
+
+Inspect the supplied ACTUAL rendered images with their timestamps, original brief and declared action. Check silhouette/identity, connected functional parts, proportions, support/hand/prop contact, camera focus, causal action and result. Do not infer a pass from object lists, renderer exit code or geometry checks.
+Put concrete primary functional defects in issues: wrong recognizable form, missing required mechanism, unsupported primary subject, disconnected held prop, hidden main action, or a clear contradiction of the narration. Give affected object/part, timestamp, evidence and a local correction. Put cosmetic refinements and uncertainty in warnings. Do not invent defects outside this shot.
+Render side and three-quarter asset views; scene start/mid/end plus contact/extreme action frames. If vision is unavailable, leave visual review pending with preview paths for human inspection. Never fabricate a visual pass. Repair only the failed geometry/layout/pivot/contact/timing, retain approved work, bound attempts, render changed output again. Sampled images do not establish continuous collision-free animation.

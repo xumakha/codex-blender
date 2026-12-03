@@ -188,7 +188,12 @@ def add_object(data, assets, font, mesh_cache=None):
         return obj
     if kind == 'mesh':
         geometry = data['mesh']
-        if geometry.get('program') is not None:
+        if geometry.get('revolve') is not None:
+            from blender_utilities import revolve_profile
+            recipe = geometry['revolve']
+            built = revolve_profile(recipe['profile'], recipe['segments'], angle=math.radians(recipe['angle']))
+            vertices, faces = validate_mesh(built['vertices'], built['faces'])
+        elif geometry.get('program') is not None:
             program = geometry['program']
             if mesh_cache is None:
                 mesh_cache = {}
@@ -369,8 +374,14 @@ def build_scene(spec, assets, name, count):
         camera.data.keyframe_insert(data_path='ortho_scale', frame=frame)
     if cam_data.get('auto_fit') and camera.data.type=='ORTHO' and not cam_data.get('keyframes') and not cam_data.get('end_location'):
         from camera_framing import fit_orthographic
-        meshes=list({child for root in authored.values() for child in [root,*root.children_recursive] if child.type=='MESH'})
-        fit_orthographic(scene,camera,meshes,frames=sorted({1+round((scene.frame_end-1)*i/8) for i in range(9)}))
+        subjects = cam_data.get('subjects', [])
+        unknown = set(subjects)-set(authored)
+        if unknown:
+            raise ValueError('Unknown camera subjects: '+', '.join(sorted(unknown)))
+        roots = [obj for name,obj in authored.items() if name.split('__R',1)[0] in subjects] if subjects else list(authored.values())
+        meshes=list({child for root in roots for child in [root,*root.children_recursive] if child.type=='MESH'})
+        fit_orthographic(scene,camera,meshes,frames=sorted({1+round((scene.frame_end-1)*i/8) for i in range(9)}),recenter=bool(subjects))
+        camera.keyframe_insert(data_path='location',frame=1)
         camera.data.keyframe_insert(data_path='ortho_scale',frame=1)
         scene.frame_set(1)
     return scene
@@ -435,11 +446,13 @@ def prepare_scenes(spec, output, assets):
             if end <= start:
                 raise ValueError("A shot must contain at least one output frame")
             rigs = [{**rig, 'name':prefix+rig['name'], 'root':prefix+rig['root'],
-                     'bones':[{**bone, 'objects':[prefix+name for name in bone['objects']]} for bone in rig['bones']]}
+                     'bones':[{**bone, 'objects':[prefix+name for name in bone['objects']],
+                               'attachments':[prefix+name for name in bone.get('attachments',[])]} for bone in rig['bones']]}
                     for rig in shot.get('rigs', [])]
             elements = [{**binding, 'objects':[prefix+name for name in binding['objects']]}
                         for binding in shot.get('element_bindings', [])]
-            local = {**spec, **shot, "objects": objects, 'rigs':rigs, 'element_bindings':elements, "duration": shot["end"]-shot["start"]}
+            camera = {**shot['camera'], 'subjects':[prefix+name for name in shot['camera'].get('subjects', [])]}
+            local = {**spec, **shot, "camera": camera, "objects": objects, 'rigs':rigs, 'element_bindings':elements, "duration": shot["end"]-shot["start"]}
             try:
                 scene = build_scene(local, assets, prefix+shot["title"], end-start)
             except Exception as exc:

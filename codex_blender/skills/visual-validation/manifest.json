@@ -1,0 +1,8 @@
+{
+  "id": "visual-validation",
+  "version": 1,
+  "description": "Evidence-based visual gate, bounded repair and honest uncertainty",
+  "references": [
+    "validation.md"
+  ]
+}

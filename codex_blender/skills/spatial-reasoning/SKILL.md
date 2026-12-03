@@ -1,0 +1,5 @@
+# spatial-reasoning
+
+Declare relationships before choosing coordinates: on, under, inside, outside, attached, in front, behind, next to, facing, supported, connected, moving along. For each relation identify source/target geometry, local anchor or supporting surface, tolerance and active interval. Measure evaluated world geometry with parent transforms, not source sizes alone.
+Place on a surface by matching the moving part's lowest evaluated point to the named surface and ensuring footprint overlap. A bounding box is a conservative envelope: an empty cavity is not a solid support. Inside requires an actual cavity; connected pipes require matching endpoints. For attachment, align named local anchors in world coordinates and preserve the desired local rest offset. Doors pivot at the hinge, wheels at axle centers.
+Check start, contact, extreme and release poses. Keep held props under the hand/grip transform during contact; avoid changing world position when reparenting. Declare intended intersections at interfaces; unexplained overlap is a candidate for inspection, not proof of collision. Report untested intervals honestly.

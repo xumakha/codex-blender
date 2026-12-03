@@ -1,0 +1,8 @@
+{
+  "id": "animation-simplification",
+  "version": 1,
+  "description": "Stable explanatory alternatives to expensive simulation",
+  "references": [
+    "validation.md"
+  ]
+}

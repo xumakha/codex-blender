@@ -47,9 +47,11 @@ class AutonomousVideoTests(unittest.TestCase):
         self.enterContext(patch('codex_blender.fonts.ensure_font', side_effect=ValueError('No font')))
 
     def build(self, planner, reviewer=None, **settings):
-        draft = studio.Draft(prompt='Green ring', generation_workflow='direct', **settings)
+        draft = studio.Draft(prompt='Green ring', generation_workflow='direct', font=None, **settings)
         pid = studio.create_project(draft)['id']
-        report = ({'visible_times': {'ring': [0]}, 'images': []}, [])
+        preview=self.root/'actual-frame-fixture.png'
+        preview.write_bytes(b'image evidence fixture; renderer mocked in this unit test')
+        report = ({'visible_times': {'ring': [0]}, 'images': []}, [preview])
         with patch.object(director, 'call_planner', side_effect=planner), \
              patch.object(director, 'render_shot_review', side_effect=reviewer, return_value=report):
             studio.plan_scene(pid, draft, self.root)
@@ -147,8 +149,8 @@ class AutonomousVideoTests(unittest.TestCase):
                 result = VideoPlan(title='Ring', duration=3, style='3D', shots=[brief(i) for i in (1, 2, 3)])
                 return screenplay_result(result,draft,task,stage,validate,options)
             if stage.endswith('-review'):
-                issues = ['The grip is partly hidden'] if stage == 'shot-03-review' else []
-                return director.PreviewReview(issues=issues, warnings=[])
+                warnings = ['The grip is partly hidden'] if stage == 'shot-03-review' else []
+                return director.PreviewReview(issues=[], warnings=warnings)
             designs[stage] += 1
             if stage == 'shot-03':
                 seen_feedback.append(task['repair_feedback'].get('error', ''))
@@ -161,7 +163,7 @@ class AutonomousVideoTests(unittest.TestCase):
                 return {'visible_times': {'ring': []}, 'images': []}, []
             if shot.title == 'Ring 3' and blocked and designs['shot-03'] == 3:
                 raise director.BlenderUnavailable('Disk full')
-            return {'visible_times': {'ring': [0]}, 'images': []}, []
+            return {'visible_times': {'ring': [0]}, 'images': []}, [self.root/'actual-frame-fixture.png']
 
         pid, draft, failed = self.build(planner, render)
         self.assertEqual(failed['state'], 'error')

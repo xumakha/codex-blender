@@ -1,0 +1,8 @@
+{
+  "id": "environment-design",
+  "version": 1,
+  "description": "Coherent reusable settings, terrain and scale relationships",
+  "references": [
+    "validation.md"
+  ]
+}

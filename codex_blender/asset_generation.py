@@ -6,12 +6,18 @@ import unicodedata
 from pathlib import Path
 import struct
 from pydantic import Field
-from .models import ShotDesign,validate_objects,validate_rigs
+from .models import Model,ShotDesign,validate_objects,validate_rigs
 from .config import asset_path
 
+class ComponentRepair(Model):
+    name: str = Field(min_length=1, max_length=100)
+    source: str = Field(min_length=1, max_length=1000)
+
+
 class GeneratedAssembly(ShotDesign):
-    reference_assets: list[str] = Field(min_length=1,max_length=200)
+    reference_assets: list[str] = Field(default_factory=list,max_length=200)
     description: str = Field(min_length=1,max_length=3000)
+    component_repairs: list[ComponentRepair] = Field(default_factory=list, max_length=40)
 
 GENERATE='''Adapt ONE missing library assembly before screenplay; never regenerate the whole library.
 Existing models and compatible prepared rigs MUST be reused first, then procedural library modules.
@@ -24,6 +30,14 @@ Add primitive geometry only for an indispensable missing component, not cosmetic
 requirement.objects, rigs and required_links may describe an incomplete existing assembly.
 Retain its working parts, model paths, local transforms, rig and pivots while completing missing.
 Replace an existing part only when the missing brief explicitly identifies that part as defective.
+Declare each such change in component_repairs: name is its existing identifier, source is an exact
+excerpt from requirement.missing explaining the functional defect. Only geometry/material fields
+of that named part may change; retain its root transform, parent, pivot, rig and animation. For a
+hollow replacement you may retain the old root as an empty and put new walls beneath it. Leave
+unaffected components byte-for-byte unchanged. A semantic repair still requires actual visual review.
+Custom kind=mesh supports explicit vertices/faces, bounded math program, or mesh.revolve={profile:
+[[radius,z],...],segments:32,angle:360}. A closed radial/Z profile can describe walls, bottom and
+open interior without booleans; angle below 360 caps a cutaway. Do not combine mesh routes.
 Build ONLY the named requirement and its necessary internal parts. Do not build adjacent props, tables,
 pedestals, floors, backgrounds or other characters mentioned elsewhere: those have separate requirements.
 Repeated shapes are INSTANCES of one prototype. Reuse the same reference model path with recolor,
@@ -136,18 +150,13 @@ def validate_generated(design,models,root):
 
 def generation_context(requirement,models,root):
     """Retrieve candidates for this requirement, with detailed references only once."""
-    from .asset_context import select_models
+    from .asset_context import compact_model, select_models
     def words(text):
         text=unicodedata.normalize('NFKD',text.casefold().replace('đ','d'))
         return set(re.findall(r'[a-z0-9]+',''.join(c for c in text if not unicodedata.combining(c))))
     query=words(requirement.label+' '+requirement.missing)
     query-={'the','and','with','from','cho','cua','cac','nhung','mot','va','co','can','tao','bo','model','asset'}
-    compact=[]
-    for model in select_models(models,requirement.label+' '+requirement.missing,limit=32):
-        item={k:model[k] for k in ('path','name','dimensions','category','rigged') if k in model}
-        item['description']=model.get('description','')[:200]
-        item['tags']=model.get('tags',[])[:10]
-        compact.append(item)
+    compact=select_models(models,requirement.label+' '+requirement.missing,limit=32)
     def score(model):
         name=words(model.get('name','')+' '+model['path'])
         return 4*len(query & name)+len(query & words(str(model.get('tags',[]))+' '+model.get('description','')))
@@ -156,7 +165,7 @@ def generation_context(requirement,models,root):
     selected=list({m['path']:m for m in ranked[:8]+core[:4]}.values())
     # Ranking must never hide geometry already present in the partial assembly,
     # or an exact editable recipe requested in its missing brief.
-    required={obj.asset for obj in requirement.objects if obj.asset}
+    required={obj.asset for obj in getattr(requirement,'objects',[]) if obj.asset}
     for model in models:
         if model.get('assembly_recipe') and model['assembly_recipe'] in requirement.missing:
             required.add(model['path'])
@@ -171,8 +180,20 @@ def generation_context(requirement,models,root):
     selected=list({m['path']:m for m in [*(known[name] for name in sorted(required) if name in known),
                                        *selected]}.values())
     included={model['path'] for model in compact}
-    compact.extend({k:known[name][k] for k in ('path','name','dimensions','category','rigged') if k in known[name]}
+    compact.extend(compact_model(known[name])
                    for name in sorted(required) if name in known and name not in included)
+    # Keep useful finished recipes available without copying every large,
+    # unrelated assembly into a generation request. Their paths remain listed
+    # and detailed inspection below still has its independent size budget.
+    recipe_budget=100_000
+    for item in compact:
+        recipe=item.get('prepared_assembly')
+        if recipe is None:continue
+        size=len(json.dumps(recipe,ensure_ascii=False,separators=(',',':')))
+        if not score(item) or size>recipe_budget:
+            item.pop('prepared_assembly',None)
+        else:
+            recipe_budget-=size
     details=[];budget=300_000
     def rounded(value):
         if isinstance(value,float):return round(value,5)

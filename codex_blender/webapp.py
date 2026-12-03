@@ -382,7 +382,32 @@ async def lifespan(app):
     yield
 
 
+async def visual_reviews(request):
+    from .manual_visual_review import list_reviews, decide
+    project=studio.project_path(request.path_params['pid'])
+    if request.method=='GET':
+        return JSONResponse(await run_in_threadpool(list_reviews,project))
+    body=await request.json()
+    if type(body.get('approve')) is not bool:
+        raise ValueError('Quyết định duyệt phải là true hoặc false')
+    return JSONResponse(await run_in_threadpool(decide,project,assets_dir(),
+        body.get('record',''),body['approve'],str(body.get('note',''))))
+
+
+async def visual_review_image(request):
+    from .manual_visual_review import record_path, evidence_image
+    project=studio.project_path(request.path_params['pid'])
+    value=json.loads(record_path(project,request.query_params.get('record','')).read_text(encoding='utf-8'))
+    index=int(request.query_params.get('index','0'))
+    if not 0<=index<len(value.get('images',[])):
+        raise ValueError('Ảnh preview không tồn tại')
+    path=await run_in_threadpool(evidence_image,value,index,project,assets_dir())
+    return FileResponse(path)
+
+
 routes=[Route("/api/preferences",user_preferences,methods=["GET","POST"]),Route("/api/bootstrap",bootstrap),Route("/api/library",list_library),Route("/api/projects",project_collection,methods=["GET","POST"]),
+    Route('/api/projects/{pid}/visual-reviews',visual_reviews,methods=['GET','POST']),
+    Route('/api/projects/{pid}/visual-reviews/image',visual_review_image),
     Route('/api/library/export',export_library,methods=['POST']),
     Route('/api/library/import',import_library,methods=['POST']),
     Route('/api/library/exports/{name}',library_archive),

@@ -1,0 +1,8 @@
+{
+  "id": "visual-storytelling",
+  "version": 1,
+  "description": "Narration to visible cause, action and result",
+  "references": [
+    "validation.md"
+  ]
+}

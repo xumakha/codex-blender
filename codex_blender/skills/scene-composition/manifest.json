@@ -1,0 +1,8 @@
+{
+  "id": "scene-composition",
+  "version": 1,
+  "description": "Purpose, visual hierarchy and readable vertical staging",
+  "references": [
+    "validation.md"
+  ]
+}

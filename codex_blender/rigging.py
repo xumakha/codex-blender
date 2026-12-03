@@ -22,6 +22,18 @@ def build_rigs(rigs, authored, fps, last):
             if spec.get('parent'):
                 skeleton.edit_bones[spec['name']].parent = skeleton.edit_bones[spec['parent']]
         bpy.ops.object.mode_set(mode='OBJECT')
+        bpy.context.view_layer.update()
+        # Bind grip/pivot groups in rest space before posing. Geometry below a
+        # grip follows rigidly and must not also receive deformation weights.
+        for spec in rig['bones']:
+            for name in spec.get('attachments', []):
+                pivot = authored[name]
+                world = pivot.matrix_world.copy()
+                pivot.parent = armature
+                pivot.parent_type = 'BONE'
+                pivot.parent_bone = spec['name']
+                bpy.context.view_layer.update()
+                pivot.matrix_world = world
         for spec in rig['bones']:
             bone = armature.pose.bones[spec['name']]
             bone.rotation_mode = 'XYZ'

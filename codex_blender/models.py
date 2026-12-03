@@ -37,10 +37,17 @@ class Repetition(Model):
     rotation: Vec3 = (0, 0, 0)
 
 
+class RevolveGeometry(Model):
+    profile: list[tuple[Number, Number]] = Field(min_length=3, max_length=100)
+    segments: int = Field(default=32, ge=3, le=128)
+    angle: float = Field(default=360, gt=0, le=360, allow_inf_nan=False)
+
+
 class MeshGeometry(Model):
     vertices: list[Vec3] = Field(default_factory=list, max_length=50_000)
     faces: list[list[int]] = Field(default_factory=list, max_length=50_000)
     program: str | None = Field(default=None, max_length=24_000)
+    revolve: RevolveGeometry | None = None
     smooth: bool = False
     subdivision: int = Field(default=0, ge=0, le=2)
     solidify: float = Field(default=0, ge=0, le=1)
@@ -93,6 +100,7 @@ class Object(Model):
 
 class Camera(Model):
     auto_fit: bool = False
+    subjects: list[str] = Field(default_factory=list, max_length=100)
     location: Vec3 = (7, -10, 6)
     target: Vec3 = (0, 0, 1)
     lens: float = Field(default=45, ge=10, le=200)
@@ -154,6 +162,7 @@ class Bone(Model):
     head: Vec3
     tail: Vec3
     objects: list[str] = Field(default_factory=list, max_length=100)
+    attachments: list[str] = Field(default_factory=list, max_length=100)
     rotation: Vec3 = (0, 0, 0)
     keyframes: list[BoneKeyframe] = Field(default_factory=list, max_length=100)
 
@@ -282,9 +291,9 @@ class VideoPlan(Model):
     project_name: str | None = Field(default=None, min_length=1, max_length=80,
         description='Short uppercase topic name for the project, distinct from the full video title')
     duration: float = Field(gt=0, le=MAX_DURATION)
-    fps: int = Field(default=24, ge=1, le=60)
-    width: int = Field(default=540, ge=64, le=3840, multiple_of=2)
-    height: int = Field(default=960, ge=64, le=3840, multiple_of=2)
+    fps: int = Field(default=30, ge=1, le=60)
+    width: int = Field(default=720, ge=64, le=3840, multiple_of=2)
+    height: int = Field(default=1280, ge=64, le=3840, multiple_of=2)
     style: str = Field(max_length=5000)
     characters: list[str] = Field(default_factory=list, max_length=30)
     music: str | None = None
@@ -332,6 +341,8 @@ def validate_rigs(rigs, objects, duration):
         if len(bones) != len(rig.bones):
             raise ValueError('Bone names must be unique within a rig')
         owned = descendants(templates, [rig.root])
+        attached = set()
+        deformed = set()
         for bone in rig.bones:
             if sum((a-b)**2 for a,b in zip(bone.head,bone.tail)) < .000001:
                 raise ValueError('Bone head and tail must differ')
@@ -349,9 +360,19 @@ def validate_rigs(rigs, objects, duration):
                 if lookup[name].repeat:
                     raise ValueError('Rigged geometry cannot use repeat recipes')
                 bound.add(name)
+                deformed.update(descendants(templates,[name]))
+            for name in bone.attachments:
+                if name == rig.root or name not in owned or lookup[name].kind != 'empty':
+                    raise ValueError('Bone attachments need an empty pivot inside the rig root')
+                subtree = descendants(templates,[name])
+                if attached & subtree or bound & subtree:
+                    raise ValueError('Bone attachment overlap would double-transform geometry')
+                attached.update(subtree)
             times = [key.time for key in bone.keyframes]
             if len(times) != len(set(times)) or any(time > duration for time in times):
                 raise ValueError('Bone keys must have unique times within the shot')
+        if attached & deformed:
+            raise ValueError('Bone attachment and deformation overlap would double-transform geometry')
         if any(lookup[name].repeat for name in owned):
             raise ValueError('Rig roots and their descendants cannot use repeat recipes')
 
@@ -380,7 +401,13 @@ def validate_objects(objects, camera, duration):
         if obj.mesh is None:
             continue
         mesh = obj.mesh
-        if mesh.program is not None:
+        if mesh.revolve is not None:
+            if mesh.vertices or mesh.faces or mesh.program is not None:
+                raise ValueError(f'{obj.name}: choose exactly one mesh construction route')
+            from .blender_utilities import revolve_profile
+            data = revolve_profile(mesh.revolve.profile, mesh.revolve.segments, angle=math.radians(mesh.revolve.angle))
+            vertices, faces = validate_mesh(data['vertices'], data['faces'])
+        elif mesh.program is not None:
             if mesh.vertices or mesh.faces:
                 raise ValueError(f'{obj.name}: choose a mesh program or explicit vertices/faces')
             vertices, faces = build_mesh(mesh.program)
@@ -393,6 +420,8 @@ def validate_objects(objects, camera, duration):
     names = {obj.name for obj in objects}
     if len(names) != len(objects):
         raise ValueError("Object names must be unique within a shot")
+    if not set(camera.subjects)<=names:
+        raise ValueError('Camera subjects must name existing objects or roots')
     parents = {obj.name: obj.parent for obj in objects}
     for obj in objects:
         chain = {obj.name}
@@ -418,9 +447,9 @@ class SceneSpec(Model):
     prompt: str = Field(default="", max_length=70002)
     content: str = Field(default="", max_length=50000)
     duration: float = Field(default=5, ge=0.1, le=MAX_DURATION)
-    fps: int = Field(default=24, ge=1, le=60)
-    width: int = Field(default=1280, ge=64, le=3840, multiple_of=2)
-    height: int = Field(default=720, ge=64, le=3840, multiple_of=2)
+    fps: int = Field(default=30, ge=1, le=60)
+    width: int = Field(default=720, ge=64, le=3840, multiple_of=2)
+    height: int = Field(default=1280, ge=64, le=3840, multiple_of=2)
     background: Color = "#101828"
     floor: Color = "#202C40"
     ground: bool = True

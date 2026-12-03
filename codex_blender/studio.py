@@ -45,8 +45,8 @@ class Draft(Model):
     require_reference_images: Literal[False] = False
     duration: float = Field(default=5, ge=.1, le=MAX_DURATION)
     fps: int = Field(default=30, ge=1, le=60)
-    width: int = Field(default=1080, ge=64, le=3840, multiple_of=2)
-    height: int = Field(default=1920, ge=64, le=3840, multiple_of=2)
+    width: int = Field(default=720, ge=64, le=3840, multiple_of=2)
+    height: int = Field(default=1280, ge=64, le=3840, multiple_of=2)
     samples: int = Field(default=16, ge=1, le=256)
     voice_mode: str = Field(default="auto", pattern="^(auto|none|upload|tts)$")
     voice_id: str = "vi-VN-NamMinhNeural"

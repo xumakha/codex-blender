@@ -42,6 +42,8 @@ class AssetPreparationTests(unittest.TestCase):
             validate_preparation(self.prepared,self.models,'Gear drive',self.root)
 
     def setUp(self):
+        self.enterContext(patch('codex_blender.visual_validation.review_prepared_shot',
+            side_effect=lambda pid,draft,root,plan,brief,design,*args: (design, [])))
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
         for name in ('gear','core-cube','sofa'):write_glb(self.root/(name+'.glb'))

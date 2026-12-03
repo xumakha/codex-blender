@@ -1,0 +1,9 @@
+{
+  "id": "spatial-reasoning",
+  "version": 1,
+  "description": "Geometry-based placement, support, attachment and contact intervals",
+  "references": [
+    "validation.md",
+    "geometry-spaces.md"
+  ]
+}

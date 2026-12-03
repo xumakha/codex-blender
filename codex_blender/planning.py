@@ -117,7 +117,7 @@ def check_elements(brief, design):
         if not references <= names:
             raise ValueError(f'{element.label}: mô hình tham chiếu đối tượng không tồn tại')
         if element.rigged and not any(rig.root in element_objects[identifier]
-                and any(bone.objects for bone in rig.bones) for rig in design.rigs):
+                and any(bone.objects or bone.attachments for bone in rig.bones) for rig in design.rigs):
             raise ValueError(f'{element.label}: cần rig xương thật với geometry gắn vào bone')
         roots = set(binding.objects)
         named = {obj['name']: obj for obj in expanded}
@@ -232,7 +232,11 @@ def check_animation(brief, design):
         for rig in design.rigs:
             bones = {bone.name:bone for bone in rig.bones}
             for bone in rig.bones:
-                if not set(bone.objects).intersection(binding.objects):
+                from .geometry import descendants
+                moved = set(bone.objects)
+                for pivot in bone.attachments:
+                    moved.update(descendants([obj.model_dump(mode='json') for obj in design.objects],[pivot]))
+                if not moved.intersection(binding.objects):
                     continue
                 chain = [bone]
                 while chain[-1].parent is not None:

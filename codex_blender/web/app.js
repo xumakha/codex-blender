@@ -230,6 +230,8 @@ function updateProjectStatus(){
     $('planner-info').title='Tự chọn model theo tác vụ, nâng mức khi cần sửa. Token lấy từ Codex; một số lượt lỗi có thể không trả số liệu. Thời gian AI không gồm Blender và tạo giọng đọc.';
   }
   const error=p.error||job?.error;$('project-error').hidden=!error;$('project-error').textContent=error||'';
+  $('visual-review-link').hidden=!p.id;
+  $('visual-review-link').href=`/visual-review.html?project=${encodeURIComponent(p.id)}`;
   const hasVideo=p.state!=='error'&&p.scene_current!==false&&job?.state==='completed'&&job?.artifacts?.['video.mp4'];
   const hasPreview=p.scene_current!==false&&job?.artifacts?.['preview.png'];
   $('preview-video').hidden=!hasVideo;$('preview-image').hidden=!!hasVideo||!hasPreview;$('preview-empty').hidden=!!hasVideo||!!hasPreview;
@@ -243,12 +245,16 @@ async function poll(){
   if(!S.project||S.shutdownRequested)return;
   try{
     const id=S.project.id,wasState=S.project.state,wasJob=S.project.job?.state;
+    const completedAssets=p=>Object.entries(p?.asset_repairs||{}).filter(([,r])=>r.state==='completed').map(([id])=>id).sort().join('|');
+    const wasAssets=completedAssets(S.project);
     const fresh=await api(`/api/projects/${id}`);
     if(S.shutdownRequested)return;
     if(S.project?.id!==id)return;
     if((wasState==='planning'&&fresh.state!=='planning')||wasState==='exporting'&&fresh.state!=='exporting'){
       setForm(fresh);await loadLibrary();if(fresh.state==='ready')toast(wasState==='exporting'?'Asset đã được lưu vào thư viện':fresh.job?.mode==='video'?'Đã dựng cảnh, đang tạo video.':'Cảnh đã sẵn sàng.');
-    }else{S.project={...fresh,draft:S.dirty?S.project.draft:fresh.draft};updateMetrics();updateProjectStatus();}
+    }else{S.project={...fresh,draft:S.dirty?S.project.draft:fresh.draft};updateMetrics();updateProjectStatus();
+      if(completedAssets(fresh)!==wasAssets)await loadLibrary();
+    }
     if(fresh.job?.state==='completed'&&wasJob!=='completed'){
       await loadLibrary();
       toast(fresh.job.mode==='video'?'Video đã xuất xong':'Ảnh preview đã sẵn sàng');

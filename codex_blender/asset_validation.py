@@ -2,7 +2,8 @@
 import math
 
 
-def validate_objects(objects,*,require_animation=False,check_intersections=True,precise_intersections=False):
+def validate_objects(objects,*,require_animation=False,check_intersections=True,precise_intersections=False,
+                     allow_planar=False):
     import bpy
     from mathutils import Vector
     errors=[];warnings=[];bounds=[];intersections=[]
@@ -27,7 +28,14 @@ def validate_objects(objects,*,require_animation=False,check_intersections=True,
                 if node.type=='TEX_IMAGE' and (not node.image or not node.image.packed_file and not __import__('pathlib').Path(bpy.path.abspath(node.image.filepath)).is_file()):errors.append(obj.name+': missing texture')
         points=[obj.matrix_world@Vector(c) for c in obj.bound_box]
         lo=[min(p[i] for p in points) for i in range(3)];hi=[max(p[i] for p in points) for i in range(3)]
-        if min(b-a for a,b in zip(lo,hi))<=0:errors.append(obj.name+': zero volume bounds')
+        sizes=[b-a for a,b in zip(lo,hi)]
+        if min(sizes)<=0:
+            planar=(sum(size>0 for size in sizes)==2
+                    and any(math.isfinite(face.area) and face.area>0 for face in obj.data.polygons))
+            if allow_planar and planar:
+                warnings.append(obj.name+': planar surface (zero thickness)')
+            else:
+                errors.append(obj.name+': zero volume bounds')
         bounds.append((obj,lo,hi))
     if require_animation and not any(o.animation_data and o.animation_data.action for o in objects):errors.append('Missing animation')
     if check_intersections:

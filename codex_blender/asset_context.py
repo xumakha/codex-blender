@@ -24,7 +24,10 @@ def select_models(models,query,limit=64):
     def score(model):
         return (4*len(tokens & words(model.get('name','')+' '+model['path']))
                 +len(tokens & words(str(model.get('tags',[]))+' '+model.get('description',''))))
-    ranked=sorted(models,key=lambda m:(-score(m),m['path']))
+    # Ties between a complete asset and its similarly named parts go to the
+    # finished asset. Keep relevance first so unrelated assemblies cannot win.
+    ranked=sorted(models,key=lambda m:(-score(m),not bool(m.get('prepared_assembly')),
+                                      bool(m.get('internal')),m['path']))
     selected={m['path']:m for m in ranked[:limit]}
     for model in models:
         path=model['path'].casefold()

@@ -79,7 +79,7 @@ def bake(item, assets):
     for obj in selected:
         obj.select_set(True)
     from codex_blender.asset_validation import validate_objects
-    validation = validate_objects(selected, check_intersections=False)
+    validation = validate_objects(selected, check_intersections=False, allow_planar=True)
     if validation['errors']:
         raise ValueError('Invalid reusable Unity assembly: ' + '; '.join(validation['errors']))
     points = [obj.matrix_world @ Vector(c) for obj in selected
@@ -96,7 +96,7 @@ def bake(item, assets):
                                        [round(max(p[i] for p in corners), 5) for i in range(3)]]
             spatial[name]['support_surfaces'] = support_surfaces(meshes)
     rig_geometry = {rig['name']: {bone['name']: {'head': bone['head'], 'tail': bone['tail'],
-                    'objects': bone['objects']} for bone in rig['bones']} for rig in item['rigs']}
+                    'objects': bone['objects'], 'attachments':bone.get('attachments',[])} for bone in rig['bones']} for rig in item['rigs']}
     from codex_blender.unity_assets import exported_node_aliases
     authored_names = {name: obj.name for name, obj in {**authored, **armatures}.items()}
     if item.get('metadata_only'):

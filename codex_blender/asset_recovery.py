@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import uuid
+from pathlib import Path
 from copy import deepcopy
 
 from .config import ROOT, asset_path, blender_command, validate_glb
@@ -79,17 +80,26 @@ def _reuse_key(draft, requirement, root):
     return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _remember_reuse(folder, root, staging, key, requirement, objects, rigs):
+def _remember_reuse(folder, root, staging, key, requirement, objects, rigs, draft=None):
     """Persist lookup metadata with the validated assembly, before library publication."""
     metadata_path = folder/'assembly.asset.json'
     metadata = _read_json(metadata_path, {})
     if not isinstance(metadata, dict):
         metadata = {}
     relative = folder.relative_to(staging).as_posix()
-    metadata.setdefault('name', requirement.label)
+    metadata['name'] = ' '.join(requirement.label.split()) or requirement.id
     metadata.setdefault('description', requirement.missing or requirement.source)
     metadata.setdefault('tags', ['auto-prepared', 'assembly'])
     metadata.setdefault('source', 'blender')
+    metadata.setdefault('asset_id', 'prepared-'+hashlib.sha256(relative.encode()).hexdigest()[:20])
+    metadata.setdefault('category', {'setting':'Environment', 'character':'Character',
+                                   'prop':'Prop', 'graphic':'Graphic'}[requirement.role])
+    metadata['tags'] = list(dict.fromkeys([*metadata['tags'], 'reusable', requirement.role, metadata['name']]))
+    metadata['role'] = requirement.role
+    if draft is not None:metadata['style'] = draft.style
+    metadata['preview_images'] = [relative+'/'+name
+        for name in ('preview.png', 'preview-side.png', 'preview-top.png') if complete_png(folder/name)]
+    metadata.setdefault('animation_support', ['transform', 'named_nodes']+(['rig'] if rigs else []))
     metadata.update(assembly_recipe=relative+'/assembly.json', preview=relative+'/preview.png',
                     rigged=bool(rigs), component_assets=sorted({obj.asset for obj in objects if obj.asset}),
                     reuse_key=key)
@@ -101,6 +111,29 @@ def _remember_reuse(folder, root, staging, key, requirement, objects, rigs):
         source = staged if staged.is_file() else asset_path(name, root)
         metadata['reuse_sources'].append({'path': name, 'sha256': _file_hash(source)})
     write_json(metadata_path, metadata)
+
+
+def _uses_existing_models(design, requirement, models, root):
+    """A planner-selected library assembly needs no new mesh export.
+
+    Extracting submeshes or authoring bones still requires Blender. An existing
+    recipe's rig may be reused unchanged; new skeletal bindings must be baked.
+    """
+    from .asset_preparation import check_models, model_counts
+    if any(obj.kind not in ('model', 'empty') or obj.asset_nodes for obj in design.objects):
+        return False
+    if design.rigs:
+        known = {json.dumps(Rig.model_validate(rig).model_dump(mode='json'), sort_keys=True)
+                 for model in models for rig in model.get('prepared_assembly', {}).get('rigs', [])}
+        if any(json.dumps(rig.model_dump(mode='json'), sort_keys=True) not in known for rig in design.rigs):
+            return False
+    check_models(design.objects, {model['path'] for model in models}, root)
+    if sum(model_counts(design.objects).values()) < requirement.count:
+        return False
+    for source in {obj.asset for obj in design.objects if obj.asset}:
+        validate_glb(asset_path(source, root))
+    _validate_retained(requirement, design.objects, design.rigs, models, root, design.component_repairs)
+    return True
 
 
 def _reusable_folders(root, key):
@@ -129,14 +162,29 @@ def _tail(path, limit=16000):
         return ''
 
 
-def _validate_retained(requirement, objects, rigs, models, root):
+def _repair_scope(requirement, repairs):
+    from .asset_generation import ComponentRepair
+    names = {obj.name for obj in requirement.objects}
+    scope = set()
+    for raw in repairs:
+        repair = raw if isinstance(raw, ComponentRepair) else ComponentRepair.model_validate(raw)
+        if repair.name not in names or repair.name in scope or repair.source not in requirement.missing:
+            raise ValueError('Component repair must name a retained part and quote its missing brief exactly: '
+                             +repair.name+'. Allowed retained names: '+', '.join(sorted(names))
+                             +'. Newly added parts do not need a component_repairs entry.')
+        scope.add(repair.name)
+    return scope
+
+
+def _validate_retained(requirement, objects, rigs, models, root, repairs=()):
     """Generated and cached recipes must honor the original attachment contract."""
     from .asset_preparation import validate_required_links
     from .inventory_planning import _preserve_assembly
     fixed = requirement.model_copy(update={'objects': objects, 'rigs': rigs})
     validate_required_links(fixed)
     if requirement.objects:
-        _preserve_assembly(requirement.model_dump(mode='json'), fixed.model_dump(mode='json'), models, root)
+        _preserve_assembly(requirement.model_dump(mode='json'), fixed.model_dump(mode='json'), models, root,
+                           geometry_repairs=_repair_scope(requirement, repairs))
 
 
 def _retain_partial(requirement, design, models, root):
@@ -163,7 +211,7 @@ def _retain_partial(requirement, design, models, root):
     validate_rigs(rigs, objects, 1)
     restore_partition_placement(old, fixed, root)
     objects = [Object.model_validate(obj) for obj in fixed['objects']]
-    _validate_retained(requirement, objects, rigs, models, root)
+    _validate_retained(requirement, objects, rigs, models, root, design.component_repairs)
     design.objects, design.rigs = objects, rigs
 
 
@@ -204,7 +252,7 @@ def _validate_recipe(folder, root, models, count, staging, requirement=None):
         check_models([obj], allowed | set(counts), source)
         validate_glb(asset_path(obj.asset, source))
     if requirement is not None:
-        _validate_retained(requirement, objects, rigs, models, root)
+        _validate_retained(requirement, objects, rigs, models, root, value.get('component_repairs', []))
     return objects, rigs
 
 
@@ -240,7 +288,7 @@ def _run_export(options, work, pid, force_cpu=False):
     runtime = studio.project_path(pid)/'blender-user'
     runtime.mkdir(exist_ok=True)
     env = os.environ.copy()
-    env.update(BLENDER_USER_RESOURCES=str(runtime), PYTHONIOENCODING='utf-8')
+    env.update(BLENDER_USER_RESOURCES=str(runtime), PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
     if force_cpu:
         env['CODEX_BLENDER_DEVICE'] = 'CPU'
     log_path = work/('blender-cpu.log' if force_cpu else 'blender.log')
@@ -248,7 +296,7 @@ def _run_export(options, work, pid, force_cpu=False):
     try:
         with log_path.open('w', encoding='utf-8') as log:
             subprocess.run(blender_command()+[str(ROOT/'codex_blender/prepare_asset_worker.py'), '--', str(request)],
-                           cwd=ROOT, env=env, stdout=log, stderr=log, timeout=600, check=True,
+                           cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=600, check=True,
                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     except subprocess.TimeoutExpired:
         failure = 'Blender vượt 600 giây; cần giảm độ phức tạp của asset'
@@ -283,6 +331,7 @@ def _design_key(value):
 def generate_with_recovery(pid, draft, root, requirement, models, planner):
     from . import studio
     from .asset_generation import GeneratedAssembly, GENERATE, generation_context, validate_generated
+    from .library import asset_slug
     root = root.resolve()
     seed = hashlib.sha256(('asset-gen-v4-reuse'+pid+requirement.id+requirement.source+
                            requirement.label+requirement.missing+
@@ -346,9 +395,12 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
         work = _inside(work_root, token)
         work.mkdir(exist_ok=True)
         staging = _inside(root, STAGING+'/'+seed+'/'+token)
-        relative = 'generated/auto-prepared/'+seed+'-'+token
+        legacy = 'generated/auto-prepared/'+seed+'-'+token
+        relative = (legacy if (staging/legacy).exists() else
+                    'generated/auto-prepared/'+asset_slug(requirement.label)+'-'+seed+'-'+token)
         folder = staging/relative
         candidate = None
+        preview_images = []
 
         def valid(value):
             nonlocal candidate
@@ -369,17 +421,38 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
             else:
                 task = {'prompt': requirement.source, 'requirement': requirement.model_dump(mode='json'),
                         'models': compact, 'reference_details': details}
+                if requirement.objects:
+                    task['retained_contract'] = {
+                        'component_repair_names': [obj.name for obj in requirement.objects],
+                        'exact_repair_source': requirement.missing,
+                        'protected_fields': ['name','parent','location','rotation','scale','asset_pivot'],
+                        'rule': 'Only geometry/material fields of declared retained parts may change. '
+                                'Do not list new parts in component_repairs. Keep existing transforms; '
+                                'change the preview camera to show hidden parts instead of moving them.'}
                 if feedback:
                     task['repair_feedback'] = {**feedback, 'rejected_designs': state['rejected'],
                                                'repair_attempt': state['cycle_attempt']-1}
+                    visual_error = next((item['error'] for item in reversed(state['history'])
+                                         if item.get('error','').startswith('Visual review:')), '')
+                    if visual_error:
+                        task['repair_feedback']['unresolved_visual_error'] = visual_error
+                failed_images = [Path(name) for name in feedback.get('preview_images', [])
+                                 if Path(name).is_file() and Path(name).resolve().is_relative_to(root.resolve())]
                 candidate = planner(pid, reference_draft, root, GeneratedAssembly, task,
                     GENERATE+(REPAIR if feedback else ''), 'generate-'+requirement.id+'-'+token,
-                    valid, attempts=1)
+                    valid, attempts=1, **({'images':failed_images[:3]} if failed_images else {}))
             valid(candidate)
             digest = _design_key(candidate.model_dump(mode='json'))
             if digest in state['rejected']:
                 raise ValueError('Codex trả lại cấu trúc asset đã lỗi; cần sửa phần gây lỗi thay vì lặp lại')
             write_json(design_path, candidate.model_dump(mode='json'))
+            if not (folder/'result.json').is_file() and _uses_existing_models(candidate, requirement, models, root):
+                checkpoint(pid)
+                requirement.objects, requirement.rigs, requirement.missing = candidate.objects, candidate.rigs, ''
+                state.update(active=None, output=None, feedback={}, library_sources=sorted(
+                    {obj.asset for obj in candidate.objects if obj.asset}))
+                save('completed', 'Đã dùng lại model có sẵn: '+requirement.label)
+                return
             save('exporting', 'Đang kiểm tra và xuất asset: '+requirement.label)
             checkpoint(pid)
             options = {'root': str(root), 'output_root': str(staging), 'folder': str(folder),
@@ -403,7 +476,14 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                         else:
                             raise exc
             objects, rigs = _recipe(folder, root, models, requirement.count, staging, requirement)
-            _remember_reuse(folder, root, staging, reuse_key, requirement, objects, rigs)
+            from .visual_validation import inspect_frames
+            images = [folder/name for name in ('preview.png', 'preview-side.png', 'preview-top.png') if (folder/name).is_file()]
+            preview_images = [str(image) for image in images]
+            inspect_frames(pid, draft, root,
+                {'requirement': requirement.model_dump(mode='json'), 'description': candidate.description,
+                 'views': ['three-quarter', 'side', 'top-oblique'][:len(images)]},
+                images, work/'visual-review', 'generate-'+requirement.id+'-'+token+'-review', planner)
+            _remember_reuse(folder, root, staging, reuse_key, requirement, objects, rigs, draft)
             checkpoint(pid)
             state['output'] = relative
             save('publishing', 'Đang lưu asset đã kiểm tra: '+requirement.label)
@@ -426,7 +506,9 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                     state['rejected'].append(digest)
             else:
                 payload = None
+            previous_images = state.get('feedback', {}).get('preview_images', [])
             state['feedback'] = {'error': str(exc)[:3000], 'blender_log': log,
+                                 'preview_images': preview_images or previous_images,
                                  'previous_design': payload}
             state['history'].append({'attempt': token, 'error': str(exc)[:3000]})
             state['active'] = None

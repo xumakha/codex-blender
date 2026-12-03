@@ -109,14 +109,15 @@ class AssetManager:
             try:meta=json.loads(sidecar.read_text(encoding='utf-8'))
             except (ValueError,OSError):meta={}
             entry={'asset_id':meta.get('asset_id') or 'model-'+hashlib.sha256(item['path'].encode()).hexdigest()[:20],
-                'name':item['name'],'category':meta.get('category','Imported'),'description':item['description'],
+                'name':item['name'],'category':meta.get('category') or item.get('category') or 'Imported','description':item['description'],
                 'tags':item['tags'],'source_file':item['path'],'object_name':meta.get('object_name',path.stem),
                 'dimensions':meta.get('dimensions',[1,1,1]),'default_material':meta.get('default_material','original'),
                 'available_parameters':meta.get('available_parameters',['location','rotation','scale','recolor']),
                 'attachment_points':meta.get('attachment_points',{}),'pivot':meta.get('pivot',[0,0,0]),
                 'animation_support':meta.get('animation_support',['transform']),
                 'preview_image':item['preview'],'version':meta.get('version',1)}
-            for key in ('assembly_recipe','reuse_key','reuse_sources'):
+            for key in ('assembly_recipe','reuse_key','reuse_sources','component_assets','rigged',
+                        'preview_images','role','style'):
                 if meta.get(key):entry[key]=meta[key]
             previous=entries.get(entry['asset_id'])
             if previous and previous['source_file']!=entry['source_file']:raise ValueError('Duplicate asset ID with different source')

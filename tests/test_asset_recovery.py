@@ -25,6 +25,127 @@ def glb(path):
 
 
 class AssetRecoveryTests(unittest.TestCase):
+    def test_generated_asset_is_named_and_registered_with_all_previews(self):
+        self.requirement.label = '  Bình   nước rỗng  '
+        before = (self.root/'reference.glb').read_bytes()
+
+        def export(options, *args, **kwargs):
+            self.exported(options)
+            folder = Path(options['folder'])
+            for name in ('preview-side.png', 'preview-top.png'):
+                (folder/name).write_bytes((folder/'preview.png').read_bytes())
+            (folder/'assembly.asset.json').write_text(json.dumps({
+                'name': options['name'], 'description': 'Bình có miệng mở',
+                'dimensions': [1, 1, 2], 'tags': ['auto-prepared', 'assembly']}), encoding='utf-8')
+
+        with patch.object(recovery, '_run_export', side_effect=export):
+            self.run_asset(Mock(return_value=self.original))
+        output = self.state()['output']
+        self.assertTrue(output.startswith('generated/auto-prepared/binh-nuoc-rong-'))
+        entry = next(item for item in AssetManager(self.root).search('binh nuoc rong')
+                     if item['source_file'] == output+'/assembly.glb')
+        self.assertEqual(entry['name'], 'Bình nước rỗng')
+        self.assertEqual(entry['category'], 'Prop')
+        self.assertEqual(entry['role'], 'prop')
+        self.assertEqual(entry['dimensions'], [1, 1, 2])
+        self.assertIn('reusable', entry['tags'])
+        self.assertEqual(len(entry['preview_images']), 3)
+        self.assertTrue((self.root/entry['assembly_recipe']).is_file())
+        self.assertEqual((self.root/'reference.glb').read_bytes(), before)
+        visible = [item for item in catalog(self.root) if not item['internal']]
+        self.assertFalse(any(item['kind'] == 'image' for item in visible))
+
+    def test_other_video_can_select_saved_asset_without_another_blender_export(self):
+        with patch.object(recovery, '_run_export', side_effect=self.exported):
+            self.run_asset(Mock(return_value=self.original))
+        source = self.state()['output']+'/assembly.glb'
+        files = {path.relative_to(self.root): path.read_bytes()
+                 for path in self.root.rglob('*') if path.is_file()}
+        self.models = model_inventory(catalog(self.root), self.root)
+        self.draft = self.draft.model_copy(update={'prompt':'Another story featuring a quill'})
+        self.pid = studio.create_project(self.draft)['id']
+        self.requirement = PreparedRequirement(id='pen', label='Bút lông trong câu chuyện mới',
+            source=self.draft.prompt, role='prop', reason='Use the saved quill', missing='Find a suitable quill')
+        chosen = GeneratedAssembly(description='Reuse the completed quill',
+            objects=[Object(name='pen', kind='model', asset=source)])
+        planner = Mock(return_value=chosen)
+        with patch.object(recovery, '_run_export') as worker:
+            self.run_asset(planner)
+        worker.assert_not_called()
+        planner.assert_called_once()
+        self.assertEqual(self.requirement.missing, '')
+        self.assertEqual(self.requirement.objects[0].asset, source)
+        self.assertEqual(self.state()['library_sources'], [source])
+        self.assertEqual(files, {path.relative_to(self.root): path.read_bytes()
+                                for path in self.root.rglob('*') if path.is_file()})
+
+    def test_library_shortcut_keeps_submesh_extraction_and_new_rigs_in_blender(self):
+        from codex_blender.models import Rig
+        design = GeneratedAssembly(description='New part selection', objects=[
+            Object(name='body', kind='model', asset='reference.glb', asset_nodes=['arm'])])
+        self.assertFalse(recovery._uses_existing_models(design, self.requirement, self.models, self.root))
+        design.objects[0].asset_nodes = []
+        design.rigs = [Rig(name='NewRig', root='body', bones=[
+            {'name':'bend', 'head':[0,0,0], 'tail':[0,0,1], 'objects':['body']}])]
+        self.assertFalse(recovery._uses_existing_models(design, self.requirement, self.models, self.root))
+
+    def test_generation_context_retains_finished_recipes_in_candidate_list(self):
+        self.context.stop()
+        from codex_blender.asset_generation import generation_context
+        recipe = {'objects':[Object(name='body',kind='model',asset='reference.glb').model_dump(mode='json')], 'rigs':[]}
+        models = [{'path':'reference.glb', 'name':'Quill', 'assembly_recipe':'recipe.json',
+                   'prepared_assembly':recipe}]
+        with patch('codex_blender.asset_generation.inspect_reference', return_value={'path':'reference.glb'}):
+            compact, _ = generation_context(self.requirement, models, self.root)
+        self.assertEqual(compact[0]['prepared_assembly'], recipe)
+        self.assertEqual(compact[0]['assembly_recipe'], 'recipe.json')
+
+    def test_legacy_staged_export_keeps_its_path_and_pending_visual_review(self):
+        from codex_blender.visual_validation import VisualReviewPending
+        seed = recovery.hashlib.sha256(('asset-gen-v4-reuse'+self.pid+self.requirement.id+
+            self.requirement.source+self.requirement.label+self.requirement.missing).encode()).hexdigest()[:16]
+        token = 'legacyexport'
+        work = studio.project_path(self.pid)/'asset-repairs'/seed
+        (work/token).mkdir(parents=True)
+        relative = 'generated/auto-prepared/'+seed+'-'+token
+        staging = self.root/recovery.STAGING/seed/token
+        self.exported({'folder':str(staging/relative)})
+        design = GeneratedAssembly(description='Previously exported existing-model assembly',
+            objects=[Object(name='body',kind='model',asset='reference.glb')])
+        (work/token/'design.json').write_text(design.model_dump_json(),encoding='utf-8')
+        (work/'state.json').write_text(json.dumps({
+            'state':'exporting','active':token,'cycle_attempt':1}),encoding='utf-8')
+        planner = Mock()
+        with patch.object(recovery,'_run_export') as worker, \
+             patch('codex_blender.visual_validation.inspect_frames',side_effect=VisualReviewPending('Pending')) as review:
+            with self.assertRaises(VisualReviewPending):
+                self.run_asset(planner)
+        review.assert_called_once()
+        worker.assert_not_called()
+        planner.assert_not_called()
+        self.assertTrue(self.requirement.missing)
+        self.assertFalse((self.root/relative).exists())
+        with patch.object(recovery,'_run_export') as worker:
+            self.run_asset(planner)
+        worker.assert_not_called()
+        planner.assert_not_called()
+        self.assertEqual(self.state()['output'],relative)
+        self.assertTrue((self.root/relative/'assembly.glb').is_file())
+
+    def test_validation_retry_keeps_visual_failure_and_images_for_next_repair(self):
+        empty = GeneratedAssembly(description='Invalid empty retry',objects=[Object(name='empty',kind='empty')])
+        planner = Mock(side_effect=[self.original,empty,self.fixed])
+        with patch.object(recovery,'_run_export',side_effect=self.exported), \
+             patch('codex_blender.visual_validation.inspect_frames',
+                   side_effect=[ValueError('Visual review: the vessel needs a real open cavity'),None]):
+            self.run_asset(planner)
+        second = planner.call_args_list[1].args[4]['repair_feedback']
+        third = planner.call_args_list[2].args[4]['repair_feedback']
+        self.assertTrue(second['preview_images'])
+        self.assertEqual(third['preview_images'],second['preview_images'])
+        self.assertIn('real open cavity',third['unresolved_visual_error'])
+        self.assertIn('hình học',third['error'])
+
     def test_partial_reuse_key_tracks_retained_geometry_pivots_rigs_and_links(self):
         from copy import deepcopy
         requirement=self.requirement.model_copy(deep=True)
@@ -64,6 +185,11 @@ class AssetRecoveryTests(unittest.TestCase):
         self.assertTrue({'retained.glb','rig.glb','part.glb'}<={m['path'] for m in details})
 
     def setUp(self):
+        from codex_blender.director import PreviewReview
+        # These export/recovery fixtures are dummy PNGs; image gating has its
+        # own evidence/repair tests and real Blender acceptance artifacts.
+        self.enterContext(patch('codex_blender.visual_validation.inspect_frames',
+                               return_value=PreviewReview(issues=[], warnings=[])))
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)/'assets'
