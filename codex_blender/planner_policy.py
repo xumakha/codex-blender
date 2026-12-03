@@ -84,7 +84,7 @@ def _text(value):
 def _purpose(stage, schema):
     if schema in {'ShotVisualRepair', 'UnityShotRepair'}:
         return 'scene_patch'
-    if schema in {'UnityLayouts', 'Compositions', 'UnityRepairs'}:
+    if schema in {'UnityLayout', 'UnityLayouts', 'Compositions', 'UnityRepairs'}:
         return 'scene_batch'
     if schema in {'PreviewReview','UnityQualityReview'} or stage.endswith('-review'):
         return 'review'

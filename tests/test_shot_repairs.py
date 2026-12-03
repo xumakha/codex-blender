@@ -5,8 +5,8 @@ import unittest
 from unittest.mock import Mock, patch
 from codex_blender.models import ShotDesign, ShotBrief, VideoPlan, validate_objects
 from codex_blender.shot_repairs import ShotVisualRepair, apply_repair, repair_context
-from codex_blender.visual_validation import review_prepared_shot
-from codex_blender.director import PreviewReview
+from codex_blender.visual_validation import ShotNeedsRepair, review_prepared_shot
+from codex_blender.director import PreviewReview, prepared_shots
 
 
 class ShotRepairTests(unittest.TestCase):
@@ -75,6 +75,40 @@ class ShotRepairTests(unittest.TestCase):
             self.assertEqual(restored,fixed)
             self.assertEqual(renderer.call_args.args[0],folder/'attempt-01')
             planner.assert_called_once()
+
+    def test_prepared_work_finishes_other_shots_before_recomposing_failed_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root/'preview.png'
+            image.write_bytes(b'evidence fixture')
+            briefs = [ShotBrief(title=title, start=i, end=i+1, setting='Room', actions=[], animate=False)
+                      for i, title in enumerate(('First', 'Second'))]
+            plan = VideoPlan(title='Two shots', duration=2, style='Simple', shots=briefs)
+            design = self.design()
+            fixed = apply_repair(design, ShotVisualRepair(object_edits=[{'name': 'root', 'location': [1, 0, 0]}]))
+            reviewed = []
+
+            def review(pid, draft, root, plan, brief, candidate, folder, validate, planner, *, verify_only=False):
+                reviewed.append((brief.title, verify_only))
+                if brief.title == 'First' and not verify_only:
+                    raise ShotNeedsRepair('Required action is hidden', candidate, [image])
+                return candidate, []
+
+            draft = Mock(auto_repair=True, max_repair_attempts=1)
+            with patch('codex_blender.director.checkpoint'), patch('codex_blender.director.progress'), \
+                 patch('codex_blender.studio.save_project'), patch('codex_blender.director.check_design_assets'), \
+                 patch('codex_blender.director.validate_assets'), \
+                 patch('codex_blender.visual_validation.review_prepared_shot', side_effect=review), \
+                 patch('codex_blender.director.call_planner', side_effect=[design, design, fixed]) as planner:
+                shots, _ = prepared_shots('p', draft, root, plan, None, root, 'key', {})
+                self.assertEqual(reviewed, [('First', False), ('Second', False), ('First', True)])
+                self.assertEqual([shot.title for shot in shots], ['First', 'Second'])
+                self.assertEqual(shots[0].objects, fixed.objects)
+                self.assertEqual(shots[1].objects, design.objects)
+                self.assertEqual(planner.call_args.args[6], 'shot-01-recompose')
+                self.assertEqual(planner.call_args.kwargs['images'], [image])
+                self.assertEqual(prepared_shots('p', draft, root, plan, None, root, 'key', {})[0], shots)
+                self.assertEqual(planner.call_count, 3)
 
 
 if __name__=='__main__':unittest.main()

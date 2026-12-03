@@ -229,6 +229,32 @@ class UnityQualityTests(unittest.TestCase):
         self.assertEqual(result.shots[0],self.scene.shots[0])
         self.assertTrue(list(self.root.rglob('continuation.json')))
 
+    def test_timed_out_local_repair_restages_only_failed_shot_and_rechecks_it(self):
+        from codex_blender.director import PlannerTimedOut
+        seen = []
+        fixed = quality.layouts_from_scene(self.scene, self.catalog).shots[1].model_copy(deep=True)
+        fixed.camera.location = (1, -6, 3)
+
+        def planner(pid, draft, root, schema, task, instructions, stage, validate, **kwargs):
+            index = task['shot_index']
+            seen.append((schema, index))
+            if schema is quality.UnityShotRepair:
+                raise PlannerTimedOut('Local adjustment timed out')
+            if schema is quality.UnityLayout:
+                self.assertIn('timed out', task['previous_repair_error'])
+                validate(fixed)
+                return fixed
+            issues = ['Main subject hidden'] if index == 1 and seen.count((schema, 1)) == 1 else []
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=index, issues=issues)])
+
+        with patch('codex_blender.director.call_planner', side_effect=planner):
+            result = quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.assertEqual(seen, [(quality.UnityQualityReview, 0), (quality.UnityQualityReview, 1),
+                                (quality.UnityShotRepair, 1), (quality.UnityLayout, 1),
+                                (quality.UnityQualityReview, 1)])
+        self.assertEqual(result.shots[0], self.scene.shots[0])
+        self.assertEqual(result.shots[1].camera.location, (1, -6, 3))
+
     def test_completed_legacy_full_repair_is_reused_before_continuation_exists(self):
         key=quality.visual_key(self.scene,self.assets)
         layouts=quality.layouts_from_scene(self.scene,self.catalog)
