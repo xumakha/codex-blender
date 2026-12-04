@@ -12,6 +12,74 @@ from codex_blender import unity_quality as quality
 
 
 class UnityQualityTests(unittest.TestCase):
+    def test_new_storyboard_intent_cannot_reuse_a_whole_video_visual_approval(self):
+        def planner(pid, draft, root, schema, task, *args, **kwargs):
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'])])
+        with patch('codex_blender.director.call_planner', side_effect=planner):
+            quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        before = quality.visual_key(self.scene, self.assets)
+        self.scene.shots[1].setting = 'A different intended setting'
+        self.assertEqual(quality.visual_key(self.scene, self.assets), before)
+        with patch('codex_blender.director.call_planner', side_effect=planner) as calls:
+            quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(calls.call_args.args[4]['shot_index'], 1)
+
+    def test_legacy_approval_is_migrated_from_its_actual_preview_storyboard(self):
+        def planner(pid, draft, root, schema, task, *args, **kwargs):
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'])])
+        with patch('codex_blender.director.call_planner', side_effect=planner):
+            quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        folder = self.root/'unity-quality'/quality.visual_key(self.scene, self.assets)
+        job = self.root/'legacy-preview'
+        job.mkdir()
+        (job/'scene.json').write_text(self.scene.model_dump_json())
+        (folder/'preview-job.json').write_text('{"id":"legacy-preview"}')
+        for name in ('approved.json', 'review-policy.json'):
+            path = folder/name
+            data = json.loads(path.read_text())
+            data.pop('contract')
+            path.write_text(json.dumps(data))
+        with patch('codex_blender.jobs.job_path', return_value=job), \
+             patch('codex_blender.director.call_planner', side_effect=AssertionError('Retain proven approval')):
+            quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.scene.shots[0].setting = 'Changed after the legacy preview'
+        with patch('codex_blender.jobs.job_path', return_value=job), \
+             patch('codex_blender.director.call_planner', side_effect=planner) as calls:
+            quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(calls.call_args.args[4]['shot_index'], 0)
+
+    def test_reordered_approved_shots_reuse_their_individual_decisions(self):
+        def planner(pid, draft, root, schema, task, *args, **kwargs):
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'])])
+        with patch('codex_blender.director.call_planner', side_effect=planner):
+            quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        reordered = self.scene.model_copy(deep=True)
+        reordered.shots.reverse()
+        for index, shot in enumerate(reordered.shots):
+            shot.start, shot.end = index*2, (index+1)*2
+        with patch('codex_blender.director.call_planner', side_effect=AssertionError('Reuse each unchanged shot')):
+            quality.review_scene('project', self.draft, reordered, self.catalog, self.assets)
+
+    def test_human_approval_cannot_override_a_new_storyboard_using_the_same_images(self):
+        import hashlib
+        plan = quality._plan(self.scene, self.draft)
+        folder = self.root/'manual'
+        review = folder/'shot-01/visual-review'
+        review.mkdir(parents=True)
+        image = self.output/'review/shot_01_0.00.png'
+        record = {'reviewer': 'human', 'status': 'approved',
+                  'task': {'shot_index': 0, 'brief': plan.shots[0].model_dump(mode='json')},
+                  'images': [{'path': str(image), 'sha256': hashlib.sha256(image.read_bytes()).hexdigest()}],
+                  'review': {'issues': [], 'warnings': []}}
+        (review/'decision.json').write_text(json.dumps(record))
+        failed = [quality.ShotReview(shot_index=0, issues=['Current main action is wrong'])]
+        self.assertFalse(quality._human_reviews(folder, failed, plan)[0].issues)
+        changed = plan.model_copy(deep=True)
+        changed.shots[0].setting = 'A different requested scene'
+        self.assertTrue(quality._human_reviews(folder, failed, changed)[0].issues)
+
     def test_visual_cache_tracks_nonidentity_node_aliases_only(self):
         original=quality.visual_key(self.scene,self.assets)
         sidecar=self.model.with_suffix('.unity.json')
@@ -304,7 +372,8 @@ class UnityQualityTests(unittest.TestCase):
         previous=quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=0),
             quality.ShotReview(shot_index=1,issues=['Missing actor'])])
         (folder/'review.json').write_text(previous.model_dump_json())
-        (folder/'review-policy.json').write_text(json.dumps({'revision':quality.REVISION}))
+        (folder/'review-policy.json').write_text(json.dumps({
+            'revision':quality.REVISION, 'contract':quality.review_contract(self.scene)}))
         def planner(pid,draft,root,schema,task,*args,**kwargs):
             self.assertIs(schema,quality.UnityQualityReview)
             return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'])])

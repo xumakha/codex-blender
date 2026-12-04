@@ -9,7 +9,8 @@ from pydantic import Field
 from .models import Model, ShotBrief, VideoPlan, Camera, Keyframe, NodeTrack
 from .jobs import write_json
 from .unity_planner import UnityLayout, UnityLayouts, Placement, PlacementTransform, Label, build_scene
-from .visual_validation import FUNCTIONAL_REVIEW, FunctionalReview
+from .visual_review_policy import FUNCTIONAL_REVIEW, FunctionalReview
+from .unity_layout_cache import LayoutContracts, brief_contract, review_contract, save_layout_checkpoint
 
 REVISION = 6
 ACCEPTED_REVISIONS = {1, 2, 3, 4, 5, REVISION}
@@ -185,14 +186,27 @@ def visual_key(scene, root):
 
 
 def layouts_from_scene(scene, catalog):
-    requirements = {item['asset']:key for key,item in catalog.items()}
+    requirements = {}
+    for key, item in catalog.items():
+        requirements.setdefault(item['asset'], []).append(key)
     layouts = []
     for index, shot in enumerate(scene.shots):
         placements, labels = [], []
         for obj in shot.objects:
             common = {key:getattr(obj,key) for key in ('name','location','rotation','scale','keyframes')}
-            if obj.kind == 'model' and obj.asset in requirements:
-                placements.append(Placement(**common,requirement=requirements[obj.asset],visible=obj.visible))
+            if obj.kind == 'model':
+                identity = getattr(shot, 'prepared_placements', {}).get(obj.name)
+                if identity is None:
+                    candidates = requirements.get(obj.asset, [])
+                    requested = {e.requirement_id for e in shot.elements if e.requirement_id}
+                    matching = [name for name in candidates if name in requested]
+                    candidates = matching or candidates
+                    if len(candidates) != 1:
+                        raise ValueError('Không xác định được nhóm asset đã chuẩn bị của instance: '+obj.name)
+                    identity = candidates[0]
+                if identity not in catalog:
+                    raise ValueError('Unknown prepared assembly: '+identity)
+                placements.append(Placement(**common,requirement=identity,visible=obj.visible))
             elif obj.kind == 'text':
                 common.pop('rotation')
                 labels.append(Label(**common,text=obj.text,color=obj.color))
@@ -209,7 +223,7 @@ def _presence_key(scene, index, root, plan):
     duration = shot.end-shot.start
     shot.start, shot.end = 0, duration
     single = scene.model_copy(update={'shots':[shot],'duration':duration})
-    value = {'visual':visual_key(single,root),'brief':plan.shots[index].model_dump(mode='json')}
+    value = {'visual':visual_key(single,root),'brief':brief_contract(plan.shots[index])}
     return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
 
 
@@ -228,7 +242,7 @@ def _store_presence(path, scene, root, plan, reviews, revision=REVISION):
                                'review':row.model_dump(mode='json')})
 
 
-def _human_reviews(folder, reviews):
+def _human_reviews(folder, reviews, plan=None):
     """Apply explicit human decisions only to the exact retained frame evidence."""
     rows={row.shot_index:row for row in reviews}
     for path in folder.glob('shot-*/visual-review/*.json'):
@@ -238,10 +252,31 @@ def _human_reviews(folder, reviews):
         index=value.get('task',{}).get('shot_index')
         if index not in rows or not value.get('images'):
             continue
+        if plan is not None:
+            try:
+                reviewed = ShotBrief.model_validate(value.get('task', {}).get('brief', {}))
+            except ValueError:
+                continue
+            if brief_contract(reviewed) != brief_contract(plan.shots[index]):
+                continue
         if all(Path(item['path']).is_file() and hashlib.sha256(Path(item['path']).read_bytes()).hexdigest()==item['sha256']
                for item in value['images']):
             rows[index]=ShotReview(shot_index=index,**value['review'])
     return [rows[row.shot_index] for row in reviews]
+
+
+def _saved_review_contract(folder, saved):
+    """Migrate legacy decisions from the storyboard saved with their actual preview."""
+    if saved.get('contract'):
+        return saved['contract']
+    from .jobs import job_path
+    from .models import SceneSpec
+    try:
+        job = saved.get('preview_job') or json.loads((folder/'preview-job.json').read_text(encoding='utf-8'))['id']
+        source = SceneSpec.model_validate_json((job_path(job)/'scene.json').read_text(encoding='utf-8'))
+        return review_contract(source)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _seed_presence(path, root, draft):
@@ -359,6 +394,8 @@ def review_scene(pid, draft, scene, catalog, root):
         if not continuation.exists():
             break
         saved = json.loads(continuation.read_text(encoding='utf-8'))
+        if _saved_review_contract(continuation.parent, saved) != review_contract(scene):
+            break  # Keep the old correction, but do not apply it to a different brief.
         repaired = UnityRepairs.model_validate(saved['repairs'])
         candidate = replace_failed(scene,layouts_from_scene(scene,catalog),repaired,saved['failed'],catalog,draft,root)
         if saved['source'] != key or saved['target'] != visual_key(candidate,root):
@@ -377,7 +414,9 @@ def review_scene(pid, draft, scene, catalog, root):
             saved = json.loads(approved.read_text(encoding='utf-8'))
         except (OSError,ValueError):
             saved = {}
-        if saved.get('revision') in ACCEPTED_REVISIONS and saved.get('visual_key') == key:
+        contract = review_contract(scene)
+        if (saved.get('revision') in ACCEPTED_REVISIONS and saved.get('visual_key') == key
+                and _saved_review_contract(folder, saved) == contract):
             update(pid,'unity_quality',len(scene.shots),len(scene.shots),'Unity: dùng lại bố cục và diễn hoạt đã kiểm tra')
             studio.save_project(pid,unity_quality={'checked':len(scene.shots),'failed_shots':[],
                 'report':str(folder/'review.json'),'cached':True})
@@ -395,7 +434,7 @@ def review_scene(pid, draft, scene, catalog, root):
                 raise ValueError('Saved Unity review does not match the scene shot indices')
             # A policy upgrade must inspect actual images, not reclassify prose
             # as though a fresh image review had taken place.
-            if prior_policy.get('revision') == REVISION:
+            if prior_policy.get('revision') == REVISION and _saved_review_contract(folder, prior_policy) == contract:
                 reviews = previous.shots
         for index, shot in ([] if reviews else enumerate(scene.shots)):
             checkpoint(pid)
@@ -413,6 +452,7 @@ def review_scene(pid, draft, scene, catalog, root):
             presence = path/'unity-quality'/'presence-cache'/(_presence_key(scene,index,root,plan)+'.json')
             if presence.exists() and json.loads(presence.read_text(encoding='utf-8')).get('revision') in ACCEPTED_REVISIONS:
                 row = ShotReview.model_validate(json.loads(presence.read_text(encoding='utf-8'))['review'])
+                row.shot_index = index
                 review = UnityQualityReview(shots=[row])
                 validate_review(review)
             elif shot_cache.exists():
@@ -433,16 +473,16 @@ def review_scene(pid, draft, scene, catalog, root):
                 write_json(shot_cache,review.model_dump(mode='json'))
             reviews.extend(review.shots)
             update(pid,'unity_quality',index+1,len(scene.shots),f'Đã kiểm tra cảnh {index+1}/{len(scene.shots)}')
-        reviews = _human_reviews(folder,reviews)
+        reviews = _human_reviews(folder,reviews,plan)
         report = UnityQualityReview(shots=reviews)
         write_json(folder/'review.json',report.model_dump(mode='json'))
-        write_json(policy_path,{'revision':REVISION,'policy':'relaxed_functional_visual_validation'})
+        write_json(policy_path,{'revision':REVISION,'policy':'relaxed_functional_visual_validation', 'contract':contract})
         _store_presence(path,scene,root,plan,reviews)
         failed = [row.shot_index for row in reviews if row.issues]
         studio.save_project(pid,unity_quality={'checked':len(reviews),'failed_shots':failed,
             'report':str(folder/'review.json'),'attempt':attempt})
         if not failed:
-            write_json(approved,{'revision':REVISION,'visual_key':key,'preview_job':output.name})
+            write_json(approved,{'revision':REVISION,'visual_key':key,'preview_job':output.name,'contract':contract})
             if any(row.warnings for row in reviews):
                 scene.warnings = list(dict.fromkeys([*scene.warnings,
                     *(f'Cảnh {row.shot_index+1}: {warning}' for row in reviews for warning in row.warnings)]))[:30]
@@ -524,8 +564,8 @@ def review_scene(pid, draft, scene, catalog, root):
         repaired_indices = [item.shot_index for item in corrected]
         scene = replace_failed(scene,layouts,repaired,repaired_indices,catalog,draft,root)
         write_json(folder/'continuation.json',{'source':key,'target':visual_key(scene,root),
-            'failed':repaired_indices,'repairs':repaired.model_dump(mode='json')})
+            'failed':repaired_indices,'repairs':repaired.model_dump(mode='json'),'contract':contract})
         write_json(folder/'repaired-layouts.json',layouts_from_scene(scene,catalog).model_dump(mode='json'))
         # Resume from the correction, rather than repeating rejected layouts.
-        write_json(path/'unity-layout.json',layouts_from_scene(scene,catalog).model_dump(mode='json'))
+        save_layout_checkpoint(path,layouts_from_scene(scene,catalog),LayoutContracts(plan,catalog,draft,root))
     raise AssertionError('Unreachable Unity review state')

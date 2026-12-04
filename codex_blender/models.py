@@ -283,7 +283,8 @@ class ShotDesign(Model):
 
 
 class Shot(ShotBrief, ShotDesign):
-    pass
+    # Explicit logical identity survives shared GLB paths and asset replacements.
+    prepared_placements: dict[str, str] = Field(default_factory=dict)
 
 
 class VideoPlan(Model):

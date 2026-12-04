@@ -460,8 +460,10 @@ def prepare_and_render(pid, draft, scene, root, mode):
             preparation = AssetPreparation.model_validate({key:prepared[key] for key in ('requirements','constraints')})
             catalog = prepare(preparation.requirements,root,project_path(pid)/'unity-preparation')
             scene = review_scene(pid,draft,scene,catalog,root)
-            from .unity_quality import layouts_from_scene
-            write_json(project_path(pid)/'unity-layout.json',layouts_from_scene(scene,catalog).model_dump(mode='json'))
+            from .unity_quality import layouts_from_scene, _plan
+            from .unity_layout_cache import LayoutContracts, save_layout_checkpoint
+            save_layout_checkpoint(project_path(pid),layouts_from_scene(scene,catalog),
+                LayoutContracts(_plan(scene,draft),catalog,draft,root))
         job = submit(scene, mode, root, project_name=scene.project_name or draft.title, project_id=pid)
         progress(pid,'audio',1,1)
         latest = read_project(pid)

@@ -145,6 +145,38 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(response.headers['cache-control'],'no-store')
         self.assertEqual(self.client.get('/app.js').headers['cache-control'],'no-cache')
 
+    def test_health_does_not_load_library_projects_or_voices(self):
+        from codex_blender.webapp import SERVER_REVISION
+        with patch.object(library, 'catalog', side_effect=AssertionError('No asset scan')), \
+             patch.object(studio, 'projects', side_effect=AssertionError('No project scan')), \
+             patch('codex_blender.webapp.voice_options', side_effect=AssertionError('No voice scan')):
+            response = self.client.get('/api/health')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            'application': 'frame-studio', 'server_revision': SERVER_REVISION,
+        })
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+
+    def test_health_stays_responsive_during_bootstrap_library_scan(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        scanning, release = threading.Event(), threading.Event()
+        def slow_catalog():
+            scanning.set()
+            if not release.wait(5):
+                raise RuntimeError('Test did not release the library scan')
+            return []
+        with patch.object(library, 'catalog', side_effect=slow_catalog), self.client:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                bootstrap = pool.submit(self.client.get, '/api/bootstrap')
+                try:
+                    self.assertTrue(scanning.wait(5))
+                    health = pool.submit(self.client.get, '/api/health').result(timeout=2)
+                    self.assertEqual(health.status_code, 200)
+                finally:
+                    release.set()
+                self.assertEqual(bootstrap.result(timeout=5).status_code, 200)
+
     def test_elevenlabs_key_is_saved_used_and_never_returned(self):
         from codex_blender import credentials
         with patch.dict(os.environ, {'ELEVENLABS_API_KEY': ''}):

@@ -22,7 +22,10 @@ class PreparedRequirement(Model):
     count: int = Field(default=1,ge=1,le=1000)
     reason: str = Field(min_length=1,max_length=2000)
     # Model objects and invisible parents only. These are assembled BEFORE screenplay.
-    objects: list[Object] = Field(default_factory=list,max_length=150)
+    # Completed assemblies can combine multiple retained/generated rigs. Like
+    # ShotDesign, use validate_objects' configured expanded-instance budget;
+    # a smaller template-list cap rejects valid saved assemblies on resume.
+    objects: list[Object] = Field(default_factory=list)
     rigs: list[Rig] = Field(default_factory=list,max_length=30)
     required_links: list[ComponentLink] = Field(default_factory=list,max_length=150)
     missing: str = Field(default='',max_length=2000)

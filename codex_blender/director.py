@@ -19,7 +19,7 @@ from .sounddesign import voice_and_music
 from .project_naming import topic_name
 from .process_control import checkpoint, ProcessPaused
 from .progress import update as progress
-from .visual_validation import FUNCTIONAL_REVIEW, FunctionalReview
+from .visual_review_policy import FUNCTIONAL_REVIEW, FunctionalReview
 from .models import Model, GeometryElement, ShotBrief, SceneSpec, VideoPlan, ShotDesign, Shot, validate_objects, validate_rigs
 from .planning import prompt_contract, check_contract, check_animation, check_elements, check_inventory, normalize_inventory, signature, forbids_library_models
 from .asset_preparation import (AssetPreparation, PREPARE, POLICY_VERSION, model_inventory, fingerprint,

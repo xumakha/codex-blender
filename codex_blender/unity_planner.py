@@ -1,10 +1,13 @@
 """Compact Unity scene planning: place reusable assemblies and animate named nodes."""
-from pathlib import Path
+import hashlib
+import json
 from pydantic import Field
 
 from .models import (Model, Vec3, Color, Keyframe, Camera, AreaLight, NodeTrack,
                      ActionBinding, Object, Shot, SceneSpec)
 from .jobs import write_json
+from .unity_layout_cache import (REVISION as CONTEXT_REVISION, LayoutContracts, brief_contract,
+                                 layout_key, save_layout_checkpoint)
 
 
 class Placement(Model):
@@ -90,7 +93,7 @@ def apply_compositions(layouts, repaired, catalog):
     return layouts
 
 
-INSTRUCTIONS = '''Plan camera, placement and motion for ALL storyboard shots using the supplied
+INSTRUCTIONS = '''Plan camera, placement and motion for the supplied storyboard shots using the supplied
 finished reusable assemblies. Unity, not Blender, assembles and renders the scenes. Return JSON only.
 No tools, scripts or code. Do not rebuild the component geometry or enumerate every part as an object.
 Each placement references ONE requirement and instantiates its existing asset hierarchy and rig.
@@ -154,10 +157,12 @@ def build_scene(layouts, plan, catalog, draft):
         for binding in layout.bindings:
             if abs(binding.end - duration) < .001:
                 binding.end = duration
-        required = {element.requirement_id for element in brief.elements if element.requirement_id}
+        required = {element.requirement_id for element in brief.elements
+                    if element.requirement_id and element.construction != 'overlay'}
         provided = {item.requirement for item in layout.placements}
         if required - provided:
-            raise ValueError('Unity shot omits prepared assemblies: ' + ', '.join(sorted(required - provided)))
+            raise ValueError(f'Cảnh Unity {layout.shot_index+1} ({brief.title}): '
+                             'thiếu nhóm asset đã chuẩn bị: ' + ', '.join(sorted(required - provided)))
         objects = []
         for placement in layout.placements:
             if placement.requirement not in catalog:
@@ -184,7 +189,8 @@ def build_scene(layouts, plan, catalog, draft):
         shots.append(Shot(**brief.model_dump(), objects=objects, rigs=[], ground=False,
             background=layout.background, floor=layout.background, ambient=layout.ambient,
             lights=layout.lights, camera=layout.camera, node_tracks=layout.node_tracks,
-            bindings=layout.bindings, element_bindings=[]))
+            bindings=layout.bindings, element_bindings=[],
+            prepared_placements={placement.name: placement.requirement for placement in layout.placements}))
     scene = SceneSpec(renderer='unity', title=plan.title, project_name=plan.project_name,
         prompt=draft.prompt, duration=plan.duration, fps=plan.fps, width=plan.width, height=plan.height,
         samples=draft.samples, shots=shots, font=plan.font, music=draft.music or plan.music,
@@ -193,6 +199,143 @@ def build_scene(layouts, plan, catalog, draft):
         duck_music=draft.duck_music, speech_enabled=draft.voice_mode == 'auto',
         use_timed_voice=draft.voice_mode == 'auto', warnings=plan.warnings)
     return scene
+
+
+def repair_cached_layouts(pid, draft, root, plan, catalog, layouts, task, planner, save=None, *,
+                          previous_context=None, source_scene=None, source_catalog=None, report=None):
+    """Plan or recover each shot using its actual storyboard and asset provenance."""
+    from . import studio
+    from .unity_backend import compile_packet
+    from .process_control import checkpoint
+    contracts = LayoutContracts(plan, catalog, draft, root)
+    origins = {}
+    if source_scene is not None and source_scene.renderer == 'unity' and source_scene.shots:
+        from .unity_quality import _plan, layouts_from_scene
+        old_contracts = LayoutContracts(_plan(source_scene, draft), source_catalog or catalog, draft, root)
+        for index, shot in enumerate(source_scene.shots):
+            try:
+                single = source_scene.model_copy(update={'shots': [shot]})
+                old = layouts_from_scene(single, source_catalog or catalog).shots[0]
+                old.shot_index = index
+                origins[index, layout_key(old)] = old_contracts.record(old)
+            except (OSError, ValueError, KeyError):
+                continue
+    manifest = previous_context if isinstance(previous_context, dict) else {}
+    if manifest.get('revision') == CONTEXT_REVISION:
+        for record in manifest.get('shots', []):
+            if (isinstance(record, dict) and isinstance(record.get('shot_index'), int)
+                    and isinstance(record.get('layout_key'), str)):
+                origins[record['shot_index'], record['layout_key']] = record
+    legacy_current = (manifest.get('revision') != CONTEXT_REVISION and manifest.get('context') ==
+                      hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest())
+    candidates = []
+    for shot in layouts.shots if layouts else []:
+        previous = shot.model_copy(deep=True)
+        candidates.append((previous, origins.get((shot.shot_index, layout_key(shot)))))
+    # Match known intent first, so inserting/reordering shots does not steal a
+    # still-compatible layout merely because its old numeric index was reused.
+    assigned, available = {}, set(range(len(candidates)))
+    for index, brief in enumerate(plan.shots):
+        match = next((token for token in sorted(available)
+                      if candidates[token][1] and candidates[token][1].get('brief') == brief_contract(brief)), None)
+        if match is not None:
+            assigned[index] = candidates[match]
+            available.remove(match)
+    for index in range(len(plan.shots)):
+        if index not in assigned:
+            match = next((token for token in sorted(available)
+                          if candidates[token][0].shot_index == index), None)
+            if match is not None:
+                assigned[index] = candidates[match]
+                available.remove(match)
+    current, checked, errors = {}, set(), {}
+    validators = {}
+    for index in range(len(plan.shots)):
+        previous, origin = assigned.get(index, (None, None))
+        if previous is not None:
+            previous.shot_index = index
+            current[index] = previous
+        brief = plan.shots[index]
+        local = brief.model_copy(deep=True)
+        for cue in local.narration:
+            cue.start -= brief.start
+            cue.end -= brief.start
+        local.start, local.end = 0, brief.end-brief.start
+        single_plan = plan.model_copy(update={
+            'shots': [local], 'duration': local.end, 'music_cues': [], 'effects': [],
+        })
+
+        def validate(value, index=index, brief=brief, single_plan=single_plan):
+            if value.shot_index != index:
+                raise ValueError(f'Unity repair must preserve shot_index={index}')
+            single = value.model_copy(update={'shot_index': 0}, deep=True)
+            try:
+                scene = build_scene(UnityLayouts(shots=[single]), single_plan, catalog, draft)
+            except ValueError as exc:
+                message = str(exc).replace(f'Cảnh Unity 1 ({brief.title}): ', '', 1)
+                raise ValueError(message) from exc
+            compile_packet(scene, root)
+        validators[index] = validate
+        try:
+            if previous is None:
+                raise ValueError('Chưa có bố cục cho cảnh này')
+            validate(previous)
+            expected = contracts.record(previous)
+            if origin:
+                if origin.get('brief') != expected['brief'] or origin.get('settings') != expected['settings']:
+                    raise ValueError('Kịch bản, yêu cầu hoặc thời lượng cảnh đã thay đổi')
+                if origin.get('assemblies') != expected['assemblies']:
+                    raise ValueError('Hình học hoặc cấu trúc asset dùng trong cảnh đã thay đổi')
+            elif previous_context is not None and not legacy_current:
+                raise ValueError('Bố cục cũ chưa có bằng chứng khớp với kịch bản hiện tại')
+        except ValueError as exc:
+            errors[index] = str(exc)
+        else:
+            checked.add(index)
+
+    def notify():
+        if report:
+            report({'total': len(plan.shots), 'checked': sorted(checked), 'invalid': [
+                {'shot_index': index, 'title': plan.shots[index].title, 'error': error}
+                for index, error in sorted(errors.items())]})
+    notify()
+    for index in list(errors):
+        previous = current.get(index)
+        if previous is not None and not draft.auto_repair:
+            continue
+        checkpoint(pid)
+        studio.save_project(pid, planning_detail=f'Unity: chuẩn bị cảnh {index+1}/{len(plan.shots)}; giữ các cảnh hợp lệ')
+        required = set(task['shots'][index]['required'])
+        used = required | ({item.requirement for item in previous.placements} if previous else set())
+        repair_task = {
+            'dimensions': task['dimensions'], 'style': task['style'],
+            'shot': task['shots'][index], 'brief': plan.shots[index].model_dump(mode='json'),
+            'assemblies': {key: value for key, value in task['assemblies'].items() if key in used},
+            'previous_layout': previous.model_dump(mode='json') if previous else None,
+            'validation_error': errors[index],
+        }
+        try:
+            fixed = planner(pid, draft, root, UnityLayout, repair_task,
+                INSTRUCTIONS+'\nPlan or repair ONLY the supplied shot for the current storyboard. '
+                'Return one UnityLayout with the exact shot_index. Add missing required placements '
+                'using the existing assemblies. Preserve working placements, motion, labels and '
+                'action bindings wherever possible. Other shots are retained by the app.',
+                f'unity-layout-shot-{index+1:02d}-repair', validators[index], images=[],
+                attempts=1+(draft.max_repair_attempts if draft.auto_repair else 0))
+            validators[index](fixed)
+        except ValueError as exc:
+            errors[index] = str(exc)
+        else:
+            current[index] = fixed
+            checked.add(index)
+            del errors[index]
+            if save:
+                save(UnityLayouts(shots=[current[i] for i in sorted(current)]), checked)
+        notify()
+    if errors:
+        raise ValueError('Unity: bố cục chưa khớp kịch bản; đã giữ các cảnh hợp lệ. '+ '; '.join(
+            f'Cảnh {index+1} ({plan.shots[index].title}): {error}' for index, error in sorted(errors.items())))
+    return UnityLayouts(shots=[current[i] for i in range(len(plan.shots))])
 
 
 def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_render=False, render_mode='video'):
@@ -204,8 +347,12 @@ def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_re
     path = studio.project_path(pid)
     studio.save_project(pid, planning_detail='Đang đóng gói asset Blender để dựng cảnh trong Unity')
     old_catalog_path = path / 'unity-preparation/unity-asset-catalog.json'
-    import json
-    old_catalog = json.loads(old_catalog_path.read_text(encoding='utf-8')) if old_catalog_path.is_file() else {}
+    try:
+        old_catalog = json.loads(old_catalog_path.read_text(encoding='utf-8'))
+        if not isinstance(old_catalog, dict):
+            old_catalog = {}
+    except (OSError, ValueError):
+        old_catalog = {}
     catalog = prepare(preparation.requirements, root, path / 'unity-preparation')
     compact = {key: {name: item[name] for name in ('name', 'bounds', 'nodes', 'rigs', 'spatial', 'rig_geometry')}
                for key, item in catalog.items()}
@@ -215,47 +362,50 @@ def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_re
     task = {'dimensions': [plan.width, plan.height], 'style': plan.style,
             'assemblies': compact, 'shots': [{'shot_index': i, 'title': shot.title,
                 'duration': round(shot.end - shot.start, 6), 'setting': shot.setting, 'actions': shot.actions,
-                'required': sorted({e.requirement_id for e in shot.elements if e.requirement_id})}
+                'required': sorted({e.requirement_id for e in shot.elements
+                                    if e.requirement_id and e.construction != 'overlay'})}
                 for i, shot in enumerate(plan.shots)]}
-    def validate(value):
-        scene = build_scene(value, plan, catalog, draft)
-        compile_packet(scene, root)
-    studio.save_project(pid, planning_detail='Unity: đang lập bố cục và chuyển động cho toàn bộ cảnh')
+    studio.save_project(pid, planning_detail='Unity: kiểm tra và chuẩn bị bố cục theo từng cảnh')
     layout_path = path / 'unity-layout.json'
-    import hashlib
-    context = hashlib.sha256(json.dumps(task,sort_keys=True).encode()).hexdigest()
     context_path = path/'unity-layout-context.json'
-    previous_context = json.loads(context_path.read_text(encoding='utf-8')) if context_path.exists() else {}
-    changed_bounds = any(old_catalog.get(key, {}).get('bounds') != item['bounds'] for key, item in catalog.items())
-    if layout_path.exists() and previous_context.get('context') == context:
-        layouts = UnityLayouts.model_validate_json(layout_path.read_text(encoding='utf-8'))
-        validate(layouts)
-    elif draft.scene and draft.scene.renderer == 'unity' and draft.source_signature == signature(draft):
+    try:
+        previous_context = json.loads(context_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        previous_context = {}
+    layouts = None
+    if layout_path.is_file():
+        try:
+            layouts = UnityLayouts.model_validate_json(layout_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            # Salvage independently parseable rows from an interrupted/older cache.
+            try:
+                rows = json.loads(layout_path.read_text(encoding='utf-8')).get('shots', [])
+                valid = []
+                for row in rows:
+                    try:
+                        valid.append(UnityLayout.model_validate(row))
+                    except ValueError:
+                        pass
+                layouts = UnityLayouts(shots=valid) if valid else None
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+    if layouts is None and draft.scene and draft.scene.renderer == 'unity':
         from .unity_quality import layouts_from_scene
-        layouts = layouts_from_scene(draft.scene,catalog)
-        validate(layouts)
-    elif layout_path.is_file() and old_catalog and changed_bounds:
-        layouts = UnityLayouts.model_validate_json(layout_path.read_text(encoding='utf-8'))
-        repair_task = {**task, 'previous_composition': [{'shot_index': shot.shot_index,
-            'camera': shot.camera.model_dump(mode='json'), 'placements': [p.model_dump(mode='json') for p in shot.placements]}
-            for shot in layouts.shots]}
-        repaired = call_planner(pid, draft, root, Compositions, repair_task,
-            INSTRUCTIONS + '\nOnly correct camera and placement transforms for the actual asset bounds. '
-            'Furniture must have human scale and contact; preserve shot IDs and placement names exactly. '
-            'Existing node motions and bindings are already validated and will be retained by code.',
-            'unity-layout-composition', images=[], attempts=2)
-        apply_compositions(layouts, repaired, catalog)
-        validate(layouts)
-    else:
-        layouts = call_planner(pid, draft, root, UnityLayouts, task, INSTRUCTIONS, 'unity-layout', validate,
-                               images=[], attempts=3)
+        try:
+            layouts = layouts_from_scene(draft.scene, old_catalog or catalog)
+        except ValueError:
+            pass
+    contracts = LayoutContracts(plan, catalog, draft, root)
+    layouts = repair_cached_layouts(pid, draft, root, plan, catalog, layouts, task, call_planner,
+        lambda value, checked: save_layout_checkpoint(path, value, contracts, checked),
+        previous_context=previous_context, source_scene=draft.scene, source_catalog=old_catalog or catalog,
+        report=lambda value: write_json(path/'unity-layout-validation.json', value))
     scene = build_scene(layouts, plan, catalog, draft)
     compile_packet(scene, root)
-    write_json(path / 'unity-layout.json', layouts.model_dump(mode='json'))
-    write_json(context_path,{'context':context})
+    save_layout_checkpoint(path, layouts, contracts)
     from .unity_quality import review_scene, layouts_from_scene
     scene = review_scene(pid,draft,scene,catalog,root)
-    write_json(path/'unity-layout.json',layouts_from_scene(scene,catalog).model_dump(mode='json'))
+    save_layout_checkpoint(path, layouts_from_scene(scene,catalog), contracts)
     latest = draft.model_copy(deep=True)
     latest.scene = scene
     latest.duration = scene.duration

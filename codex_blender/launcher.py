@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from urllib.error import HTTPError
 import webbrowser
 import psutil
 from .config import DATA, ROOT, source_revision
@@ -34,12 +35,30 @@ def project_is_running(project):
 
 
 def server_info():
+    # Readiness must not wait for the complete asset/project/voice catalog.
+    for endpoint, timeout in (('/api/health', 2), ('/api/bootstrap', 10)):
+        try:
+            with urllib.request.urlopen(URL+endpoint, timeout=timeout) as response:
+                value = json.load(response)
+                return value if isinstance(value,dict) and value.get('application')=='frame-studio' else None
+        except HTTPError as exc:
+            if endpoint == '/api/health' and exc.code == 404:
+                continue  # Compatibility with Studio versions before /api/health.
+            return None
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def server_present():
+    """An unresponsive listener or recorded process must not get a duplicate."""
+    if any(c.status == psutil.CONN_LISTEN and c.laddr.ip == '127.0.0.1' and c.laddr.port == 8765
+           for c in psutil.net_connections(kind='tcp')):
+        return True
     try:
-        with urllib.request.urlopen(URL+"/api/bootstrap",timeout=2) as response:
-            value = json.load(response)
-            return value if isinstance(value,dict) and value.get('application')=='frame-studio' else None
+        return psutil.pid_exists(int((DATA/'server.pid').read_text(encoding='ascii')))
     except (OSError, ValueError):
-        return None
+        return False
 
 
 def ready(revision=None):
@@ -94,17 +113,17 @@ def main():
     DATA.mkdir(parents=True,exist_ok=True)
     revision = source_revision()
     info = server_info()
-    if info and info.get('server_revision') != revision:
-        print('Updating Frame Studio server...')
-        try:
-            stop_stale_server()
-        except StudioBusy:
-            print('Studio is processing a task. Opening the current server; update deferred.')
-            print('After the task finishes, run start-studio.cmd again to apply the update.')
-            print('Frame Studio: '+URL)
-            webbrowser.open(URL)
-            return
-    if not ready(revision):
+    if not info or info.get('server_revision') != revision:
+        if info or server_present():
+            print('Updating Frame Studio server...')
+            try:
+                stop_stale_server()
+            except StudioBusy:
+                print('Studio is processing a task. Opening the current server; update deferred.')
+                print('After the task finishes, run start-studio.cmd again to apply the update.')
+                print('Frame Studio: '+URL)
+                webbrowser.open(URL)
+                return
         flags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0
         with (DATA/"server.log").open("a",encoding="utf-8") as log:
             proc=subprocess.Popen([sys.executable,"-m","codex_blender.cli","studio"],cwd=ROOT,stdin=subprocess.DEVNULL,

@@ -73,7 +73,13 @@ async def http_error_handler(request, exc):
     return JSONResponse({'error':str(exc.detail)},status_code=exc.status_code)
 
 
-async def bootstrap(request):
+async def health(request):
+    return JSONResponse({'application': 'frame-studio', 'server_revision': SERVER_REVISION})
+
+
+def bootstrap(request):
+    # Starlette runs synchronous endpoints in its thread pool, leaving HTTP
+    # acceptance and readiness responsive while a large library is scanned.
     try:
         codex_available = bool(codex_command())
     except RuntimeError:
@@ -405,7 +411,7 @@ async def visual_review_image(request):
     return FileResponse(path)
 
 
-routes=[Route("/api/preferences",user_preferences,methods=["GET","POST"]),Route("/api/bootstrap",bootstrap),Route("/api/library",list_library),Route("/api/projects",project_collection,methods=["GET","POST"]),
+routes=[Route('/api/health',health),Route("/api/preferences",user_preferences,methods=["GET","POST"]),Route("/api/bootstrap",bootstrap),Route("/api/library",list_library),Route("/api/projects",project_collection,methods=["GET","POST"]),
     Route('/api/projects/{pid}/visual-reviews',visual_reviews,methods=['GET','POST']),
     Route('/api/projects/{pid}/visual-reviews/image',visual_review_image),
     Route('/api/library/export',export_library,methods=['POST']),
@@ -440,7 +446,17 @@ def main(port=8765):
     from .unity_sync import start_background
     sync_stop = start_background()
     try:
-        uvicorn.run(app,host="127.0.0.1",port=port)
+        if sys.platform == 'win32':
+            import asyncio
+            # A cancelled incoming connection can raise WinError 64 in
+            # Proactor's AcceptEx and permanently close the listening socket.
+            # Use a selector only for HTTP; worker/audio loops keep their
+            # default policy and Windows subprocess support.
+            server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port))
+            with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+                runner.run(server.serve())
+        else:
+            uvicorn.run(app,host="127.0.0.1",port=port)
     finally:
         if sync_stop:
             sync_stop.set()

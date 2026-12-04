@@ -1,4 +1,5 @@
 import unittest
+import sys
 from unittest.mock import Mock, patch
 
 import psutil
@@ -6,6 +7,24 @@ from codex_blender import server_control
 
 
 class ServerControlTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows HTTP loop')
+    def test_windows_http_uses_selector_without_changing_worker_event_loop_policy(self):
+        import asyncio
+        from codex_blender import webapp
+        policy = asyncio.get_event_loop_policy()
+        loops = []
+        async def serve():
+            loops.append(asyncio.get_running_loop())
+        server = Mock()
+        server.serve.side_effect = serve
+        with patch('uvicorn.Server', return_value=server), \
+             patch('codex_blender.unity_sync.start_background', return_value=None):
+            webapp.main(port=0)
+        self.assertEqual(len(loops), 1)
+        self.assertIsInstance(loops[0], asyncio.SelectorEventLoop)
+        self.assertTrue(loops[0].is_closed())
+        self.assertIs(asyncio.get_event_loop_policy(), policy)
+
     def test_shutdown_stops_only_own_descendants_and_exits(self):
         first, second = Mock(), Mock()
         process=Mock()

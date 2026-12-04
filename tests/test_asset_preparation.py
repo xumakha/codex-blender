@@ -26,6 +26,39 @@ def planner_result(value,validate,options):
 
 
 class AssetPreparationTests(unittest.TestCase):
+    def test_completed_large_character_group_round_trips_with_all_parts_and_rigs(self):
+        from codex_blender.models import Rig
+        from codex_blender.asset_preparation import ComponentLink
+        objects = [Object(name='vendors', kind='empty')]
+        rigs, links = [], []
+        for index in range(4):
+            root = f'vendor_{index}'
+            objects.append(Object(name=root, kind='empty', parent='vendors'))
+            parts = [f'{root}_part_{part}' for part in range(38)]
+            objects.extend(Object(name=name, kind='model', asset='core-cube.glb', parent=root)
+                           for name in parts)
+            rigs.append(Rig(name=f'{root}_rig', root=root, bones=[{
+                'name': 'body', 'head': [0, 0, 0], 'tail': [0, 0, 1], 'objects': parts,
+            }]))
+            links.append(ComponentLink(child=root, parent='vendors'))
+        requirement = self.prepared.requirements[0]
+        # Completion/reuse merges parts into an existing requirement in memory.
+        requirement.objects, requirement.rigs, requirement.required_links = objects, rigs, links
+        self.assertEqual(len(objects), 157)
+        validate_preparation(self.prepared, self.models, 'Gear drive', self.root)
+        saved = self.prepared.model_dump_json()
+        restored = AssetPreparation.model_validate_json(saved)
+        validate_preparation(restored, self.models, 'Gear drive', self.root)
+        self.assertEqual(restored.model_dump(mode='json'), self.prepared.model_dump(mode='json'))
+
+    def test_prepared_assemblies_still_enforce_the_configured_expanded_object_budget(self):
+        import os
+        # Repetitions count toward the real render budget, including when the
+        # compact recipe has far fewer than 150 entries.
+        with patch.dict(os.environ, {'CODEX_BLENDER_OBJECT_BUDGET': '2'}):
+            with self.assertRaisesRegex(ValueError, 'exceeds 2 objects'):
+                validate_preparation(self.prepared, self.models, 'Gear drive', self.root)
+
     def test_partial_assembly_keeps_valid_geometry_but_still_blocks_preflight(self):
         from codex_blender.asset_preparation import preflight_assets
         requirement=self.prepared.requirements[0]
