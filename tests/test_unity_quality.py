@@ -12,6 +12,69 @@ from codex_blender import unity_quality as quality
 
 
 class UnityQualityTests(unittest.TestCase):
+    def test_render_checks_required_instances_even_when_the_storyboard_signature_matches(self):
+        from codex_blender import studio
+        from codex_blender.models import GeometryElement
+        from codex_blender.planning import signature
+        self.scene.shots[1].elements = [GeometryElement(
+            id='cargo', label='Cargo', source='Cargo', role='prop', appearance='Required cargo',
+            construction='asset', requirement_id='cargo', asset_paths=['cargo.glb'])]
+        cargo = self.assets/'cargo.glb'
+        cargo.write_bytes(self.model.read_bytes())
+        cargo.with_suffix('.unity.json').write_text(self.model.with_suffix('.unity.json').read_text())
+        self.catalog['cargo'] = {**self.catalog['hero'], 'asset': 'cargo.glb'}
+        self.draft.prompt = 'A required cargo instance'
+        self.draft.source_signature = signature(self.draft)
+        folder = self.root/'unity-preparation'
+        folder.mkdir()
+        (folder/'unity-asset-catalog.json').write_text(json.dumps(self.catalog))
+        project = {'state': 'error', 'draft': self.draft.model_dump(mode='json'),
+                   'asset_preparation': {'ready': True, 'requirements': [{'id': 'cargo'}]}}
+        with patch.object(studio, 'read_project', return_value=project), \
+             patch.object(studio, 'assets_dir', return_value=self.assets), \
+             patch.object(studio, 'start_plan', return_value={'state': 'planning'}) as start, \
+             patch.object(studio, 'submit') as submit:
+            studio.render_project('project', 'video')
+        start.assert_called_once_with('project', auto_render=True, render_mode='video')
+        submit.assert_not_called()
+
+    def test_render_resume_routes_a_stale_scene_through_the_current_storyboard(self):
+        from codex_blender import studio
+        from codex_blender.planning import signature
+        self.draft.prompt = 'Requested storyboard'
+        self.draft.source_signature = signature(self.draft)
+        storyboard = quality._plan(self.scene, self.draft)
+        storyboard.shots[1].setting = 'A revised second scene'
+        project = {'state': 'error', 'draft': self.draft.model_dump(mode='json'),
+                   'screenplay': storyboard.model_dump(mode='json')}
+        with patch.object(studio, 'read_project', return_value=project), \
+             patch.object(studio, 'start_plan', return_value={'state': 'planning'}) as start, \
+             patch.object(studio, 'submit') as submit:
+            result = studio.render_project('project', 'video')
+        start.assert_called_once_with('project', auto_render=True, render_mode='video')
+        submit.assert_not_called()
+        self.assertEqual(result['state'], 'planning')
+
+    def test_speech_duration_changes_do_not_restart_the_storyboard(self):
+        from codex_blender import studio
+        from codex_blender.planning import signature
+        self.draft.prompt = 'Requested storyboard'
+        self.draft.source_signature = signature(self.draft)
+        storyboard = quality._plan(self.scene, self.draft)
+        storyboard.duration *= 1.5
+        for shot in storyboard.shots:
+            shot.start *= 1.5
+            shot.end *= 1.5
+        project = {'state': 'ready', 'draft': self.draft.model_dump(mode='json'), 'jobs': [],
+                   'asset_preparation': {'ready': True}, 'screenplay': storyboard.model_dump(mode='json')}
+        with patch.object(studio, 'read_project', return_value=project), \
+             patch.object(studio, 'assets_dir', return_value=self.assets), \
+             patch.object(studio, 'start_plan') as start, \
+             patch.object(studio, 'submit', return_value={'id': 'preview'}) as submit:
+            studio.render_project('project', 'preview')
+        start.assert_not_called()
+        submit.assert_called_once()
+
     def test_new_storyboard_intent_cannot_reuse_a_whole_video_visual_approval(self):
         def planner(pid, draft, root, schema, task, *args, **kwargs):
             return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'])])
@@ -19,6 +82,20 @@ class UnityQualityTests(unittest.TestCase):
             quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
         before = quality.visual_key(self.scene, self.assets)
         self.scene.shots[1].setting = 'A different intended setting'
+        self.assertEqual(quality.visual_key(self.scene, self.assets), before)
+        with patch('codex_blender.director.call_planner', side_effect=planner) as calls:
+            quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(calls.call_args.args[4]['shot_index'], 1)
+
+    def test_changed_narrated_message_rechecks_images_without_invalidating_geometry(self):
+        from codex_blender.models import SpeechCue
+        def planner(pid, draft, root, schema, task, *args, **kwargs):
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'])])
+        with patch('codex_blender.director.call_planner', side_effect=planner):
+            quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        before = quality.visual_key(self.scene, self.assets)
+        self.scene.shots[1].narration = [SpeechCue(start=2, end=4, text='A different explanation')]
         self.assertEqual(quality.visual_key(self.scene, self.assets), before)
         with patch('codex_blender.director.call_planner', side_effect=planner) as calls:
             quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)

@@ -222,7 +222,8 @@ def repair_cached_layouts(pid, draft, root, plan, catalog, layouts, task, planne
                 continue
     manifest = previous_context if isinstance(previous_context, dict) else {}
     if manifest.get('revision') == CONTEXT_REVISION:
-        for record in manifest.get('shots', []):
+        records = manifest.get('shots', [])
+        for record in records if isinstance(records, list) else []:
             if (isinstance(record, dict) and isinstance(record.get('shot_index'), int)
                     and isinstance(record.get('layout_key'), str)):
                 origins[record['shot_index'], record['layout_key']] = record
@@ -338,6 +339,19 @@ def repair_cached_layouts(pid, draft, root, plan, catalog, layouts, task, planne
     return UnityLayouts(shots=[current[i] for i in range(len(plan.shots))])
 
 
+def validate_render_scene(scene, catalog, draft, root):
+    """The render/resume route must honor the same layout contract as planning."""
+    from .unity_quality import layouts_from_scene, _plan
+    from .unity_backend import compile_packet
+    rebuilt = build_scene(layouts_from_scene(scene, catalog), _plan(scene, draft), catalog, draft)
+    def sources(value):
+        return {(index, obj.name): obj.asset for index, shot in enumerate(value.shots)
+                for obj in shot.objects if obj.kind == 'model'}
+    if sources(scene) != sources(rebuilt):
+        raise ValueError('Cảnh còn tham chiếu phiên bản assembly cũ')
+    compile_packet(scene, root)
+
+
 def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_render=False, render_mode='video'):
     from . import studio
     from .director import call_planner
@@ -391,10 +405,16 @@ def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_re
                 pass
     if layouts is None and draft.scene and draft.scene.renderer == 'unity':
         from .unity_quality import layouts_from_scene
-        try:
-            layouts = layouts_from_scene(draft.scene, old_catalog or catalog)
-        except ValueError:
-            pass
+        valid = []
+        for index, shot in enumerate(draft.scene.shots):
+            try:
+                single = draft.scene.model_copy(update={'shots': [shot]})
+                row = layouts_from_scene(single, old_catalog or catalog).shots[0]
+                row.shot_index = index
+                valid.append(row)
+            except ValueError:
+                continue
+        layouts = UnityLayouts(shots=valid) if valid else None
     contracts = LayoutContracts(plan, catalog, draft, root)
     layouts = repair_cached_layouts(pid, draft, root, plan, catalog, layouts, task, call_planner,
         lambda value, checked: save_layout_checkpoint(path, value, contracts, checked),

@@ -10,7 +10,7 @@ from .models import Model, ShotBrief, VideoPlan, Camera, Keyframe, NodeTrack
 from .jobs import write_json
 from .unity_planner import UnityLayout, UnityLayouts, Placement, PlacementTransform, Label, build_scene
 from .visual_review_policy import FUNCTIONAL_REVIEW, FunctionalReview
-from .unity_layout_cache import LayoutContracts, brief_contract, review_contract, save_layout_checkpoint
+from .unity_layout_cache import LayoutContracts, review_brief, review_contract, save_layout_checkpoint
 
 REVISION = 6
 ACCEPTED_REVISIONS = {1, 2, 3, 4, 5, REVISION}
@@ -198,9 +198,6 @@ def layouts_from_scene(scene, catalog):
                 identity = getattr(shot, 'prepared_placements', {}).get(obj.name)
                 if identity is None:
                     candidates = requirements.get(obj.asset, [])
-                    requested = {e.requirement_id for e in shot.elements if e.requirement_id}
-                    matching = [name for name in candidates if name in requested]
-                    candidates = matching or candidates
                     if len(candidates) != 1:
                         raise ValueError('Không xác định được nhóm asset đã chuẩn bị của instance: '+obj.name)
                     identity = candidates[0]
@@ -223,7 +220,7 @@ def _presence_key(scene, index, root, plan):
     duration = shot.end-shot.start
     shot.start, shot.end = 0, duration
     single = scene.model_copy(update={'shots':[shot],'duration':duration})
-    value = {'visual':visual_key(single,root),'brief':brief_contract(plan.shots[index])}
+    value = {'visual':visual_key(single,root),'brief':review_brief(plan.shots[index])}
     return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
 
 
@@ -257,7 +254,7 @@ def _human_reviews(folder, reviews, plan=None):
                 reviewed = ShotBrief.model_validate(value.get('task', {}).get('brief', {}))
             except ValueError:
                 continue
-            if brief_contract(reviewed) != brief_contract(plan.shots[index]):
+            if review_brief(reviewed) != review_brief(plan.shots[index]):
                 continue
         if all(Path(item['path']).is_file() and hashlib.sha256(Path(item['path']).read_bytes()).hexdigest()==item['sha256']
                for item in value['images']):
@@ -265,7 +262,7 @@ def _human_reviews(folder, reviews, plan=None):
     return [rows[row.shot_index] for row in reviews]
 
 
-def _saved_review_contract(folder, saved):
+def _saved_review_contract(folder, saved, root):
     """Migrate legacy decisions from the storyboard saved with their actual preview."""
     if saved.get('contract'):
         return saved['contract']
@@ -274,6 +271,8 @@ def _saved_review_contract(folder, saved):
     try:
         job = saved.get('preview_job') or json.loads((folder/'preview-job.json').read_text(encoding='utf-8'))['id']
         source = SceneSpec.model_validate_json((job_path(job)/'scene.json').read_text(encoding='utf-8'))
+        if visual_key(source, root) != folder.name:
+            return None
         return review_contract(source)
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -394,7 +393,7 @@ def review_scene(pid, draft, scene, catalog, root):
         if not continuation.exists():
             break
         saved = json.loads(continuation.read_text(encoding='utf-8'))
-        if _saved_review_contract(continuation.parent, saved) != review_contract(scene):
+        if _saved_review_contract(continuation.parent, saved, root) != review_contract(scene):
             break  # Keep the old correction, but do not apply it to a different brief.
         repaired = UnityRepairs.model_validate(saved['repairs'])
         candidate = replace_failed(scene,layouts_from_scene(scene,catalog),repaired,saved['failed'],catalog,draft,root)
@@ -416,7 +415,7 @@ def review_scene(pid, draft, scene, catalog, root):
             saved = {}
         contract = review_contract(scene)
         if (saved.get('revision') in ACCEPTED_REVISIONS and saved.get('visual_key') == key
-                and _saved_review_contract(folder, saved) == contract):
+                and _saved_review_contract(folder, saved, root) == contract):
             update(pid,'unity_quality',len(scene.shots),len(scene.shots),'Unity: dùng lại bố cục và diễn hoạt đã kiểm tra')
             studio.save_project(pid,unity_quality={'checked':len(scene.shots),'failed_shots':[],
                 'report':str(folder/'review.json'),'cached':True})
@@ -434,7 +433,7 @@ def review_scene(pid, draft, scene, catalog, root):
                 raise ValueError('Saved Unity review does not match the scene shot indices')
             # A policy upgrade must inspect actual images, not reclassify prose
             # as though a fresh image review had taken place.
-            if prior_policy.get('revision') == REVISION and _saved_review_contract(folder, prior_policy) == contract:
+            if prior_policy.get('revision') == REVISION and _saved_review_contract(folder, prior_policy, root) == contract:
                 reviews = previous.shots
         for index, shot in ([] if reviews else enumerate(scene.shots)):
             checkpoint(pid)

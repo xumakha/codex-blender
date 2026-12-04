@@ -28,8 +28,21 @@ def layout_key(layout):
     return digest(layout.model_dump(mode='json', exclude={'shot_index'}))
 
 
+def review_brief(brief):
+    return {**brief_contract(brief), 'narration': [
+        {'text': cue.text, 'start': round(cue.start-brief.start, 6),
+         'end': round(cue.end-brief.start, 6)} for cue in brief.narration]}
+
+
 def review_contract(scene):
-    return digest([brief_contract(shot) for shot in scene.shots])
+    return digest([review_brief(shot) for shot in scene.shots])
+
+
+def storyboard_intent(value):
+    # Speech pacing can extend existing shots without changing their authored intent.
+    return digest([{**{key: data for key, data in brief_contract(shot).items() if key != 'duration'},
+                    'narration': [cue.text for cue in shot.narration]}
+                   for shot in value.shots])
 
 
 class LayoutContracts:

@@ -190,6 +190,9 @@ class UnityLayoutContractTests(unittest.TestCase):
         result = unity_quality.layouts_from_scene(restored, self.catalog)
         self.assertEqual(result, self.layouts)
         self.assertEqual(restored.shots[1].prepared_placements['cargo_17_instance'], 'cargo_17')
+        restored.shots[1].prepared_placements = {}
+        with self.assertRaisesRegex(ValueError, 'Không xác định'):
+            unity_quality.layouts_from_scene(restored, self.catalog)
 
     def test_unrelated_requirement_names_follow_the_same_recovery_path(self):
         self.catalog['replacement_part_Q9'] = self.catalog['cargo_17'].copy()

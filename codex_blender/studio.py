@@ -387,11 +387,29 @@ def render_project(pid, mode):
         if draft.prompt.strip() and (not draft.scene or draft.source_signature != signature(draft)
                                      or draft.scene.renderer != draft.renderer):
             return start_plan(pid, auto_render=True, render_mode=mode)
+        if draft.scene and draft.scene.renderer == 'unity' and project.get('screenplay'):
+            from .models import VideoPlan
+            from .unity_layout_cache import storyboard_intent
+            try:
+                storyboard = VideoPlan.model_validate(project['screenplay'])
+            except ValueError:
+                return start_plan(pid, auto_render=True, render_mode=mode)
+            if storyboard_intent(draft.scene) != storyboard_intent(storyboard):
+                return start_plan(pid, auto_render=True, render_mode=mode)
         scene = scene_for_render(draft)
         root = assets_dir()
         if draft.prompt.strip() and draft.generation_workflow == 'prepared' and draft.asset_generation_mode != 'full_ai' and not (project.get('asset_preparation') or {}).get('ready'):
             return start_plan(pid, auto_render=True, render_mode=mode)
         preparation=project.get('asset_preparation')
+        if scene.renderer == 'unity' and preparation and preparation.get('requirements'):
+            from .unity_planner import validate_render_scene
+            try:
+                catalog = json.loads((project_path(pid)/'unity-preparation/unity-asset-catalog.json').read_text(encoding='utf-8'))
+                if not isinstance(catalog, dict):
+                    raise ValueError('Invalid saved assembly catalog')
+                validate_render_scene(scene,catalog,draft,root)
+            except (OSError, ValueError, KeyError, TypeError):
+                return start_plan(pid, auto_render=True, render_mode=mode)
         if preparation and scene.renderer != 'unity':
             from .asset_preparation import check_scene_assets
             check_scene_assets(scene,root,preparation)
