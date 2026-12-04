@@ -2,21 +2,52 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import ClassVar, Literal
+from pydantic import Field, model_validator
+from .models import Model
 from .jobs import write_json
 
 
-REVIEW_POLICY = 3
+REVIEW_POLICY = 4
 FUNCTIONAL_REVIEW = """
-Approve when the main object is recognizable and the intended action or state change reads.
-Simple stylized shapes, short poses, color changes, and before/after cuts count when they convey
-the requested action. Judge the sequence as a whole. A sampled frame can miss part of an action.
-Only mark issues when the evidence shows a wrong or missing required object, an absent, incorrect
-or unreadable main action, or a clear contact, connection or staging defect that changes how it works.
-Skip checking or reporting minor shape, size, color, angle, expression or contact refinements if the
-object and action still read. A recognizable small detail need not be realistic or shown from the best angle.
-Use warnings only for material uncertainty between sample times. Do not invent extra steps, decorative details,
-exact proportions or counts unless the brief requires them or the function depends on them.
+Use the user's RELAXED acceptance standard: the current simple stylized visual quality is sufficient.
+Approve as soon as the main subject is recognizable and the main action/message is understandable
+across the sampled sequence. Simple poses, approximate contact, color changes and before/after states
+are acceptable. No polish pass is required. Prefer keeping the existing scene over requesting repairs.
+Return verdict=pass for usable shots, advisory for usable shots with optional improvements, and critical
+ONLY for clear, severe defects that prevent understanding the central subject/action/message: an entirely
+missing or unrecognizable main subject, an unreadable main action throughout the sequence, unusable
+rendered images, or an unmistakably wrong core mechanism/result that reverses the intended explanation.
+A missing/cropped secondary prop, imperfect hand/foot contact, a small gap or overlap, a simplified
+connection, rough posing/timing, limited expression, or an unclear small flow indicator is NOT critical
+when the overall scene still communicates its point, even if that detail was requested in the brief.
+Do not require every action beat or secondary detail to be visible in every sample. A sampled still may
+miss a gesture or contact. Uncertainty and refinements belong in warnings, never blocking issues.
+issues must contain ONLY demonstrated critical defects with the object, timestamp and visible evidence.
+For verdict=pass/advisory, use issues=[]; keep at most three useful optional warnings. Do not invent new
+requirements, demand photorealism, or repeatedly improve a scene whose meaning already reads.
 """
+
+
+class FunctionalReview(Model):
+    """Only an explicit critical verdict can turn visual notes into repair work."""
+    max_warning_count: ClassVar[int] = 20
+    # Historical reports contain only issues/warnings. Keep their blocking
+    # meaning until actual images are reviewed under the new policy.
+    verdict: Literal['pass', 'advisory', 'critical'] = Field(default='critical',
+        description='pass/advisory when the main subject and action are understandable; critical only for a severe defect that prevents understanding the main message')
+    issues: list[str] = Field(default_factory=list, max_length=20,
+        description='Only demonstrated critical blockers; optional improvements belong in warnings')
+    warnings: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode='after')
+    def separate_advisories(self):
+        if self.verdict != 'critical' and self.issues:
+            self.warnings = list(dict.fromkeys([*self.warnings, *self.issues]))[:self.max_warning_count]
+            self.issues = []
+        if not self.issues:
+            self.verdict = 'advisory' if self.warnings else 'pass'
+        return self
 
 
 class VisualReviewPending(RuntimeError):
@@ -68,7 +99,8 @@ def inspect_frames(pid, draft, root, task, images, folder, stage, planner, *, bl
         'sha256': hashlib.sha256(path.read_bytes()).hexdigest()} for path in images]}
     def record_path(data):
         return folder/(hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()+'.json')
-    legacy = (record_path({**evidence, 'policy': 2}), record_path(evidence))
+    legacy = (*[record_path({**evidence, 'policy': policy}) for policy in range(1, REVIEW_POLICY)],
+              record_path(evidence))
     evidence['policy'] = REVIEW_POLICY
     target = record_path(evidence)
     decisions = []

@@ -80,6 +80,44 @@ class UnityQualityTests(unittest.TestCase):
         self.assertEqual(len(result.warnings),30)
         self.assertTrue(list(self.root.rglob('approved.json')))
 
+    def test_advisory_verdict_cannot_trigger_repairs_even_when_notes_are_in_issues(self):
+        def planner(pid, draft, root, schema, task, *args, **kwargs):
+            self.assertIs(schema, quality.UnityQualityReview)
+            return quality.UnityQualityReview(shots=[quality.ShotReview(
+                shot_index=task['shot_index'], verdict='advisory',
+                issues=['Rough hand contact and a small gap in the secondary flow indicator'])])
+        with patch('codex_blender.director.call_planner', side_effect=planner) as calls:
+            result = quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.assertEqual(calls.call_count, 2)
+        self.assertEqual(result.shots, self.scene.shots)
+        self.assertIn('Rough hand contact', ' '.join(result.warnings))
+        reports = list(self.root.glob('unity-quality/*/review.json'))
+        self.assertTrue(reports)
+        for row in json.loads(reports[0].read_text())['shots']:
+            self.assertEqual(row['verdict'], 'advisory')
+            self.assertFalse(row['issues'])
+        self.assertTrue(list(self.root.rglob('approved.json')))
+
+    def test_relaxed_policy_rechecks_failed_shots_and_keeps_old_approved_shots(self):
+        from codex_blender import visual_validation
+        self.draft.auto_repair = False
+        def initial(pid, draft, root, schema, task, *args, **kwargs):
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],
+                issues=['Secondary detail cropped'] if task['shot_index'] == 1 else [])])
+        with patch.object(quality, 'REVISION', 5), patch.object(visual_validation, 'REVIEW_POLICY', 3), \
+             patch('codex_blender.director.call_planner', side_effect=initial):
+            with self.assertRaises(ValueError):
+                quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        def relaxed(pid, draft, root, schema, task, *args, **kwargs):
+            self.assertEqual(task['shot_index'], 1)
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=1,
+                verdict='advisory', issues=['Secondary detail cropped'])])
+        with patch('codex_blender.director.call_planner', side_effect=relaxed) as calls:
+            result = quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        calls.assert_called_once()
+        self.assertEqual(result.shots, self.scene.shots)
+        self.assertTrue(list(self.root.rglob('approved.json')))
+
     def test_policy_upgrade_rechecks_actual_images_without_changing_geometry(self):
         key=quality.visual_key(self.scene,self.assets)
         folder=self.root/'unity-quality'/key;folder.mkdir(parents=True)

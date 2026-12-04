@@ -219,7 +219,8 @@ class StudioTests(unittest.TestCase):
                     captured['screenplay']=task
                 value=screenplay_value(value,'Hộp xanh',task,output.name.rsplit('-',1)[0])
             else:
-                value=ShotDesign(ground=False,objects=[{'name':'box','kind':'model','asset':'box.glb','keyframes':[{'time':12,'rotation':[0,0,90]}]}],bindings=[{'action_index':0,'objects':['box'],'elements':['box'],'start':0,'end':12}],element_bindings=[{'element_id':'box','objects':['box']}])
+                from codex_blender.prepared_layout import PreparedShotLayout
+                value=PreparedShotLayout(object_edits=[{'name':'box','keyframes':[{'time':12,'rotation':[0,0,90]}]}],bindings=[{'action_index':0,'objects':['box'],'elements':['box'],'start':0,'end':12}],element_bindings=[{'element_id':'box','objects':['box']}])
             output.write_text(value.model_dump_json(),encoding='utf-8')
             class Result:returncode=0
             return Result()

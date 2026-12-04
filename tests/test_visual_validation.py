@@ -5,10 +5,75 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 from codex_blender.director import PreviewReview
-from codex_blender.visual_validation import inspect_frames, VisualReviewPending, cached_shot_preview
+from codex_blender.visual_validation import inspect_frames, VisualReviewPending, cached_shot_preview, REVIEW_POLICY
 
 
 class VisualValidationTests(unittest.TestCase):
+    def test_advisory_verdict_keeps_notes_without_blocking_or_requesting_a_repair(self):
+        from unittest.mock import patch
+        from codex_blender.models import ShotBrief, ShotDesign, VideoPlan
+        from codex_blender.visual_validation import review_prepared_shot
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image = root/'frame.png'
+            image.write_bytes(b'actual evidence fixture')
+            design = ShotDesign(objects=[{'name': 'actor', 'kind': 'cube'}])
+            brief = ShotBrief(title='Hold', start=0, end=1, setting='Room', actions=[], animate=False)
+            plan = VideoPlan(title='Hold', duration=1, style='Simple', shots=[brief])
+            planner = Mock(return_value=PreviewReview(verdict='advisory',
+                issues=['Hand contact is approximate', 'Secondary prop is partly cropped'], warnings=[]))
+            draft = Mock(auto_repair=True, max_repair_attempts=3, samples=4, prompt='A readable scene')
+            with patch('codex_blender.visual_validation.cached_shot_preview',
+                       return_value=({'visible_times': {}}, [image])) as render:
+                result, notes = review_prepared_shot('p', draft, root, plan, brief, design,
+                    root/'shot', Mock(), planner)
+            self.assertEqual(result, design)
+            self.assertEqual(notes, ['Hand contact is approximate', 'Secondary prop is partly cropped'])
+            render.assert_called_once()
+            planner.assert_called_once()
+            record = next((root/'shot').rglob('visual-review/*.json'))
+            self.assertEqual(json.loads(record.read_text())['status'], 'approved')
+
+    def test_prior_approved_and_human_rejected_images_keep_their_decisions(self):
+        for status, reviewer in [('approved', 'vision-model'), ('failed', 'human')]:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                image = root/'frame.png'
+                image.write_bytes(b'actual evidence fixture')
+                evidence = {'task': {}, 'images': [{'path': str(image),
+                    'sha256': hashlib.sha256(image.read_bytes()).hexdigest()}], 'policy': REVIEW_POLICY-1}
+                key = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+                record = {**evidence, 'status': status, 'reviewer': reviewer,
+                    'review': {'issues': ['Main action unreadable'] if status == 'failed' else [], 'warnings': []}}
+                (root/f'{key}.json').write_text(json.dumps(record))
+                planner = Mock(side_effect=AssertionError('Reuse the retained decision'))
+                if status == 'failed':
+                    with self.assertRaisesRegex(ValueError, 'Main action unreadable'):
+                        inspect_frames('p', None, root, {}, [image], root, 'review', planner)
+                else:
+                    self.assertFalse(inspect_frames('p', None, root, {}, [image], root, 'review', planner).issues)
+                planner.assert_not_called()
+
+    def test_previous_policy_failure_is_reassessed_and_critical_evidence_still_blocks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image = root/'frame.png'
+            image.write_bytes(b'actual evidence fixture')
+            evidence = {'task': {}, 'images': [{'path': str(image),
+                'sha256': hashlib.sha256(image.read_bytes()).hexdigest()}], 'policy': REVIEW_POLICY-1}
+            key = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+            old = root/f'{key}.json'
+            old.write_text(json.dumps({**evidence, 'status': 'failed',
+                'review': {'issues': ['Small gap'], 'warnings': []}}))
+            before = old.read_bytes()
+            planner = Mock(return_value=PreviewReview(verdict='critical',
+                issues=['Main subject absent throughout the sampled sequence'], warnings=[]))
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, 'Main subject absent'):
+                    inspect_frames('p', None, root, {}, [image], root, 'review', planner)
+            planner.assert_called_once()
+            self.assertEqual(old.read_bytes(), before)
+
     def test_updated_policy_reconsiders_old_failure_using_same_images(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -73,8 +138,9 @@ class VisualValidationTests(unittest.TestCase):
             root = Path(temporary)
             image = root/'frame.png'
             image.write_bytes(b'frame')
-            planner = Mock(return_value=PreviewReview(issues=['Disconnected grip at 1s'], warnings=[]))
-            with self.assertRaisesRegex(ValueError, 'Disconnected grip'):
+            planner = Mock(return_value=PreviewReview(verdict='critical',
+                issues=['Main subject entirely missing throughout the sampled sequence'], warnings=[]))
+            with self.assertRaisesRegex(ValueError, 'Main subject entirely missing'):
                 inspect_frames('p', None, root, {}, [image], root/'failed', 'review', planner)
             planner.side_effect = RuntimeError('Vision unavailable')
             with self.assertRaises(VisualReviewPending):

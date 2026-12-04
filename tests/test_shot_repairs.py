@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 from codex_blender.models import ShotDesign, ShotBrief, VideoPlan, validate_objects
 from codex_blender.shot_repairs import ShotVisualRepair, apply_repair, repair_context
+from codex_blender.prepared_layout import PreparedShotLayout, apply_layout
 from codex_blender.visual_validation import ShotNeedsRepair, review_prepared_shot
 from codex_blender.director import PreviewReview, prepared_shots
 
@@ -85,7 +86,8 @@ class ShotRepairTests(unittest.TestCase):
                       for i, title in enumerate(('First', 'Second'))]
             plan = VideoPlan(title='Two shots', duration=2, style='Simple', shots=briefs)
             design = self.design()
-            fixed = apply_repair(design, ShotVisualRepair(object_edits=[{'name': 'root', 'location': [1, 0, 0]}]))
+            layout = PreparedShotLayout(object_edits=[{'name': 'root', 'location': [1, 0, 0]}])
+            fixed = apply_layout(design, layout)
             reviewed = []
 
             def review(pid, draft, root, plan, brief, candidate, folder, validate, planner, *, verify_only=False):
@@ -99,13 +101,14 @@ class ShotRepairTests(unittest.TestCase):
                  patch('codex_blender.studio.save_project'), patch('codex_blender.director.check_design_assets'), \
                  patch('codex_blender.director.validate_assets'), \
                  patch('codex_blender.visual_validation.review_prepared_shot', side_effect=review), \
-                 patch('codex_blender.director.call_planner', side_effect=[design, design, fixed]) as planner:
+                 patch('codex_blender.director.call_planner', side_effect=[design, design, layout]) as planner:
                 shots, _ = prepared_shots('p', draft, root, plan, None, root, 'key', {})
                 self.assertEqual(reviewed, [('First', False), ('Second', False), ('First', True)])
                 self.assertEqual([shot.title for shot in shots], ['First', 'Second'])
                 self.assertEqual(shots[0].objects, fixed.objects)
                 self.assertEqual(shots[1].objects, design.objects)
                 self.assertEqual(planner.call_args.args[6], 'shot-01-recompose')
+                self.assertIs(planner.call_args.args[3], PreparedShotLayout)
                 self.assertEqual(planner.call_args.kwargs['images'], [image])
                 self.assertEqual(prepared_shots('p', draft, root, plan, None, root, 'key', {})[0], shots)
                 self.assertEqual(planner.call_count, 3)

@@ -9,14 +9,15 @@ from pydantic import Field
 from .models import Model, ShotBrief, VideoPlan, Camera, Keyframe, NodeTrack
 from .jobs import write_json
 from .unity_planner import UnityLayout, UnityLayouts, Placement, PlacementTransform, Label, build_scene
-from .visual_validation import FUNCTIONAL_REVIEW
+from .visual_validation import FUNCTIONAL_REVIEW, FunctionalReview
 
-REVISION = 5
-ACCEPTED_REVISIONS = {1, 2, 3, 4, REVISION}
+REVISION = 6
+ACCEPTED_REVISIONS = {1, 2, 3, 4, 5, REVISION}
 VISUAL_REVISION = 1  # A policy change must not invalidate geometry/preview checkpoints.
 
 
-class ShotReview(Model):
+class ShotReview(FunctionalReview):
+    max_warning_count = 12
     shot_index: int = Field(ge=0)
     issues: list[str] = Field(default_factory=list, max_length=12)
     warnings: list[str] = Field(default_factory=list, max_length=12)
@@ -129,9 +130,11 @@ def repair_task(plan, layout, issues, catalog):
 
 REVIEW = FUNCTIONAL_REVIEW + '''Review the ACTUAL Unity frames and their timestamps against THIS shot's intent.
 Simple stylized shapes are acceptable; correct function and readable action are required.
-issues block a wrong primary silhouette/identity, missing required parts, disconnected mechanisms,
-unsupported primary subjects, broken hand/prop contact, hidden main action, or a visible contradiction
-of the stated cause/action/result. Give the affected part, timestamp, visible evidence and local fix.
+Use verdict=critical only when a severe visible defect prevents understanding the main subject/action
+or clearly reverses the core explanation. Approximate support/hand/prop contact, simplified connections,
+missing secondary parts and imperfect motion are acceptable when the overall meaning still reads.
+Otherwise return verdict=pass/advisory and keep issues empty. Give critical defects' affected part,
+timestamp, visible evidence and local fix.
 Ignore cosmetic polish and secondary detail. Significant uncertainty belongs in warnings. Never infer a failure only
 from overlapping bounds or object names. Sampled stills cannot prove continuous collision-free motion.
 Do not demand photorealism or elaborate animation. Keep at most three useful grouped warnings.
@@ -433,7 +436,7 @@ def review_scene(pid, draft, scene, catalog, root):
         reviews = _human_reviews(folder,reviews)
         report = UnityQualityReview(shots=reviews)
         write_json(folder/'review.json',report.model_dump(mode='json'))
-        write_json(policy_path,{'revision':REVISION,'policy':'functional_visual_validation'})
+        write_json(policy_path,{'revision':REVISION,'policy':'relaxed_functional_visual_validation'})
         _store_presence(path,scene,root,plan,reviews)
         failed = [row.shot_index for row in reviews if row.issues]
         studio.save_project(pid,unity_quality={'checked':len(reviews),'failed_shots':failed,

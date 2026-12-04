@@ -176,6 +176,76 @@ class PlannerCallsTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(studio.read_project(self.pid)['planner_usage']['calls'], 1)
 
+    def test_prepared_scene_uses_compact_response_and_saves_full_checkpoint(self):
+        from tests.test_prepared_layout import task
+        from codex_blender.prepared_layout import PreparedShotLayout
+        layout = PreparedShotLayout(object_edits=[{'name': 'actor_root', 'location': [2, 0, 0]}])
+        checked = []
+
+        def run(command, **kwargs):
+            schema = json.loads(Path(command[command.index('--output-schema')+1]).read_text(encoding='utf-8'))
+            self.assertIn('additions', schema['properties'])
+            self.assertIn('object_edits', schema['properties'])
+            self.assertNotIn('Rig', schema['$defs'])
+            self.assertIn('scene_base', kwargs['input'])
+            Path(command[command.index('-o')+1]).write_text(layout.model_dump_json(), encoding='utf-8')
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(director.subprocess, 'run', side_effect=run) as worker:
+            first = director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+                task(), 'Stage the existing actor.', 'shot-01', checked.append, attempts=1)
+            second = director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+                task(), 'Stage the existing actor.', 'shot-01', checked.append, attempts=1)
+        worker.assert_called_once()
+        self.assertEqual(first, second)
+        self.assertTrue(all(isinstance(item, ShotDesign) for item in checked))
+        self.assertEqual(first.objects[0].location, (2, 0, 0))
+        self.assertEqual(first.objects[1].asset_nodes, ['arm_mesh'])
+        full = [path for path in studio.project_path(self.pid).glob('shot-01-*-checkpoint.json')
+                if not path.name.startswith('shot-01-layout-')]
+        self.assertEqual(len(full), 1)
+        self.assertEqual(ShotDesign.model_validate_json(full[0].read_text(encoding='utf-8')), first)
+
+    def test_existing_full_prepared_checkpoint_precedes_new_layout_planning(self):
+        from tests.test_prepared_layout import task
+        with patch('codex_blender.prepared_layout.prepared_base', return_value=None), \
+             patch.object(director.subprocess, 'run', side_effect=self.successful) as worker:
+            first = director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+                task(), 'Stage the existing actor.', 'shot-01', attempts=1)
+        worker.assert_called_once()
+        with patch('codex_blender.prepared_layout.prepared_base', side_effect=AssertionError('Already completed')), \
+             patch.object(director.subprocess, 'run') as worker:
+            second = director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+                task(), 'Stage the existing actor.', 'shot-01', attempts=1)
+        worker.assert_not_called()
+        self.assertEqual(first, second)
+
+    def test_bad_layout_is_retried_as_small_edits_then_validated_as_full_scene(self):
+        from tests.test_prepared_layout import task
+        from codex_blender.prepared_layout import PreparedShotLayout
+        from codex_blender.models import validate_objects, validate_rigs
+        results = [PreparedShotLayout(object_edits=[{'name': 'absent'}]),
+                   PreparedShotLayout(object_edits=[{'name': 'actor_root', 'location': [1, 0, 0]}])]
+
+        def run(command, **kwargs):
+            value = results.pop(0)
+            Path(command[command.index('-o')+1]).write_text(value.model_dump_json(), encoding='utf-8')
+            return subprocess.CompletedProcess(command, 0)
+
+        def validate(value):
+            self.assertIsInstance(value, ShotDesign)
+            validate_objects(value.objects, value.camera, 1)
+            validate_rigs(value.rigs, value.objects, 1)
+
+        with patch.object(director.subprocess, 'run', side_effect=run) as worker:
+            value = director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+                task(), 'Stage the existing actor.', 'shot-01', validate, attempts=2)
+        self.assertEqual(worker.call_count, 2)
+        self.assertEqual(value.objects[0].location, (1, 0, 0))
+        feedback = worker.call_args.kwargs['input'].split('PREVIOUS INVALID OUTPUT:')[1].split('INPUT:')[0]
+        self.assertNotIn('actor.glb', feedback)
+        self.assertLess(len(feedback), 1000)
+
     def test_nonzero_cli_exit_still_validates_and_saves_complete_output(self):
         seen = []
 
@@ -263,6 +333,20 @@ class PlannerCallsTests(unittest.TestCase):
         self.assertEqual(read_usage('plain log, no metrics'), {})
         self.assertEqual(read_usage('{"type":"turn.completed","usage":null}'), {})
         self.assertEqual(read_usage('tokens used\n1,234\n'), {'reported_tokens': 1234})
+
+    def test_user_acceptance_standard_follows_detailed_runtime_review_guidance(self):
+        review = director.PreviewReview(verdict='advisory', issues=['Small hand gap'], warnings=[])
+        def run(command, **kwargs):
+            prompt = kwargs['input']
+            self.assertGreater(prompt.index('CURRENT USER ACCEPTANCE STANDARD'), prompt.index('Detailed contact checks'))
+            Path(command[command.index('-o')+1]).write_text(review.model_dump_json(), encoding='utf-8')
+            return subprocess.CompletedProcess(command, 0)
+        with patch('codex_blender.runtime_skills.context_for', return_value='Detailed contact checks'), \
+             patch.object(director.subprocess, 'run', side_effect=run):
+            result = director.call_planner(self.pid, self.draft, self.root, director.PreviewReview,
+                {}, director.REVIEW, 'shot-01-review', images=[], attempts=1)
+        self.assertFalse(result.issues)
+        self.assertEqual(result.warnings, ['Small hand gap'])
 
 
 if __name__ == '__main__':
