@@ -10,7 +10,9 @@ from .visual_review_policy import FUNCTIONAL_REVIEW, REVIEW_POLICY, FunctionalRe
 
 
 class VisualReviewPending(RuntimeError):
-    pass
+    def __init__(self, message, *, record=None):
+        super().__init__(message)
+        self.record = record
 
 
 class ShotNeedsRepair(ValueError):
@@ -70,25 +72,31 @@ def inspect_frames(pid, draft, root, task, images, folder, stage, planner, *, bl
                 continue
             human = saved.get('reviewer') == 'human'
             if path == target or human or saved['status'] == 'approved':
-                decisions.append((human, PreviewReview.model_validate(saved['review'])))
+                decisions.append((human, PreviewReview.model_validate(saved['review']), path))
         except (OSError, ValueError, KeyError):
             continue
     if decisions:
-        _, value = max(decisions, key=lambda decision: decision[0])
+        _, value, decision_record = max(decisions, key=lambda decision: decision[0])
+        from .automatic_visual_review import mark_completed
+        mark_completed(pid, target, decision_record=decision_record)
         if value.issues and block:
             raise ValueError('Visual review: '+'; '.join(value.issues)+f'. Preview: {folder}')
         return value
-    write_json(target, {**evidence, 'status': 'pending'})
+    write_json(target, {**evidence, 'status': 'pending', 'reviewer': 'vision-model', 'mode': 'automatic'})
     if not images:
-        raise VisualReviewPending(f'Chưa có ảnh thật để duyệt. Preview: {folder}')
+        raise VisualReviewPending(f'AI chưa có ảnh thực tế để kiểm tra. Preview: {folder}', record=target)
     try:
         review = planner(pid, draft, root, PreviewReview, task, REVIEW,
-                         stage, images=images, attempts=1, timeout_seconds=180)
+                         stage, images=images, attempts=2, timeout_seconds=180)
     except (ValueError, RuntimeError, OSError) as exc:
-        write_json(target, {**evidence, 'status': 'pending', 'error': str(exc)})
-        raise VisualReviewPending(f'Chưa duyệt được hình ảnh; giữ preview để kiểm tra: {folder}. {exc}') from exc
+        write_json(target, {**evidence, 'status': 'pending', 'error': str(exc),
+                            'reviewer': 'vision-model', 'mode': 'automatic'})
+        raise VisualReviewPending(f'AI chưa hoàn tất kiểm tra hình ảnh tự động; đã giữ preview và checkpoint: {folder}. {exc}',
+                                  record=target) from exc
     write_json(target, {**evidence, 'status': 'failed' if review.issues else 'approved',
-                        'review': review.model_dump(mode='json')})
+                        'review': review.model_dump(mode='json'), 'reviewer': 'vision-model', 'mode': 'automatic'})
+    from .automatic_visual_review import mark_completed
+    mark_completed(pid, target)
     if review.issues and block:
         raise ValueError('Visual review: '+'; '.join(review.issues)+f'. Preview: {folder}')
     return review

@@ -89,7 +89,7 @@ async function newProject(template, title){
   S.projects=await api('/api/projects');setForm(preferences.restore(project));showPage('studio');showTab('script');
   toast(template?'Đã nạp cảnh mẫu. Bạn có thể render ngay.':'Đã tạo dự án mới');
 }
-function busy(){ const p=S.project;return p&&(['planning','preparing_audio','exporting','paused'].includes(p.state)||['queued','rendering','encoding','pausing','paused'].includes(p.job?.state)); }
+function busy(){ const p=S.project;return p&&(p.automatic_visual_review?.status==='waiting'||['planning','preparing_audio','exporting','paused'].includes(p.state)||['queued','rendering','encoding','pausing','paused'].includes(p.job?.state)); }
 const deleteUpdateMessage='Server đang chạy bản cũ. Khi tác vụ kết thúc, chạy lại start-studio.cmd rồi tải lại trang để dùng nút Xóa.';
 function renderRecent(){
   const canDelete=S.capabilities?.includes('delete_project');
@@ -171,6 +171,7 @@ function renderAssetPreparation(){
 function mediaSource(element,url){if(element.dataset.source!==url){element.src=url;element.dataset.source=url;}}
 function updateProjectStatus(){
   const p=S.project;if(!p)return;renderAssetPreparation();
+  const automaticReview=p.automatic_visual_review?.status==='waiting';
   const isBusy=busy();document.body.classList.toggle('busy',isBusy);
   for(const el of document.querySelectorAll('.editor input,.editor textarea,.editor select')) el.disabled=!!isBusy;
   updateGenerationSettings();
@@ -193,10 +194,11 @@ function updateProjectStatus(){
   $('retry-render').disabled=!!isBusy;
   if(job)$('render-log').href=jobURL(job.id,'render.log');
   const staleResult=job?.state==='completed'&&p.scene_current===false;
-  const working=p.state==='paused'?'paused':p.pause_requested?'pausing':['planning','preparing_audio','exporting'].includes(p.state)?p.state:p.state==='error'||staleResult?null:job?.state;
+  const working=p.state==='paused'?'paused':p.pause_requested?'pausing':automaticReview?'visual_review':['planning','preparing_audio','exporting'].includes(p.state)?p.state:p.state==='error'||staleResult?null:job?.state;
   const labels={planning:'Codex đang lên cảnh',preparing_audio:'Đang tạo giọng đọc',exporting:'Đang lưu asset Blender',queued:'Đang chờ render',rendering:'Blender đang render',encoding:'Đang ghép âm thanh & xuất MP4',completed:job?.mode==='video'?'Video đã hoàn tất':'Preview đã sẵn sàng',failed:'Render chưa hoàn tất'};
   $('status-card').hidden=(!working||working==='idle'||working==='ready'||working==='error')&&!Object.keys(p.progress||{}).length;
   Object.assign(labels,{pausing:'Đang chờ tạm dừng',paused:'Đã tạm dừng tác vụ'});
+  labels.visual_review='AI đang tự kiểm tra hình ảnh';
   $('status-title').textContent=labels[working]||(p.state==='error'?'Tác vụ đã dừng':'Tiến trình đã lưu');
   $('status-card').classList.toggle('done',working==='completed');
   $('status-card').classList.toggle('paused',['pausing','paused','failed'].includes(working));
@@ -214,12 +216,13 @@ function updateProjectStatus(){
   $('progress-eta').hidden=!eta;
   $('progress-eta').textContent=eta;
   $('progress-eta').title='Ước tính theo tốc độ các khung hình gần đây, không tính thời gian tạm dừng. Bước ghép âm thanh và xuất MP4 có thể cần thêm thời gian.';
-  $('pause-render').hidden=!['planning','preparing_audio','exporting','queued','rendering','encoding','pausing','paused'].includes(working);
+  $('pause-render').hidden=!['planning','preparing_audio','exporting','visual_review','queued','rendering','encoding','pausing','paused'].includes(working);
   $('pause-render').disabled=!!S.controlPending||working==='pausing';
   $('pause-render').textContent=working==='paused'?'Tiếp tục':working==='pausing'?'Đang chờ tạm dừng…':'Tạm dừng toàn bộ';
   const descriptions={planning:'Đang đọc kịch bản, ảnh tham khảo và chọn tài nguyên phù hợp.',preparing_audio:'Dịch vụ giọng đọc online đang xử lý phần thuyết minh.',exporting:'Tạo GLB và ảnh thumbnail trong thư viện cố định.',rendering:'Bạn có thể chuyển sang thư viện; render tiếp tục chạy trên máy.',queued:'Tác vụ chạy nền. Tiến độ sẽ tự cập nhật.',encoding:'Ghép voice, nhạc nền và phụ đề theo cấu hình đã chọn.',completed:'Kết quả được lưu trên máy và có thể tải về bên dưới.'};
   Object.assign(descriptions,{pausing:'Đang lưu bước hiện tại trước khi dừng. Yêu cầu AI đã gửi vẫn có thể dùng token; tool sẽ không bắt đầu bước tiếp theo.',paused:'Tiến độ đã lưu. Bấm Tiếp tục để xử lý bước đang dở. Các bước đã xong được giữ lại.'});
-  $('status-detail').textContent=(!p.pause_requested&&['planning','preparing_audio'].includes(p.state)?p.planning_detail:null)||descriptions[working]||'';
+  descriptions.visual_review='AI tự thử lại từ ảnh đã lưu và tự tiếp tục; bạn không cần duyệt ảnh thủ công.';
+  $('status-detail').textContent=(!p.pause_requested&&(['planning','preparing_audio'].includes(p.state)||automaticReview)?p.planning_detail:null)||descriptions[working]||'';
   const planner=p.planner_current,usage=p.planner_usage;
   $('planner-info').hidden=!planner;
   if(planner){
@@ -229,7 +232,7 @@ function updateProjectStatus(){
     $('planner-info').textContent=`AI: ${planner.model} · ${planner.effort}${count?` · ${count} lượt · ${Math.round(seconds)} giây AI${tokens}`:''}`;
     $('planner-info').title='Tự chọn model theo tác vụ, nâng mức khi cần sửa. Token lấy từ Codex; một số lượt lỗi có thể không trả số liệu. Thời gian AI không gồm Blender và tạo giọng đọc.';
   }
-  const error=p.error||job?.error;$('project-error').hidden=!error;$('project-error').textContent=error||'';
+  const error=automaticReview?null:p.error||job?.error;$('project-error').hidden=!error;$('project-error').textContent=error||'';
   $('visual-review-link').hidden=!p.id;
   $('visual-review-link').href=`/visual-review.html?project=${encodeURIComponent(p.id)}`;
   const hasVideo=p.state!=='error'&&p.scene_current!==false&&job?.state==='completed'&&job?.artifacts?.['video.mp4'];

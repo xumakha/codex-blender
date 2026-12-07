@@ -7,6 +7,33 @@ from codex_blender.manual_visual_review import decide, list_reviews, record_path
 
 
 class ManualVisualReviewTests(unittest.TestCase):
+    def test_current_results_exclude_historical_decisions_and_follow_the_active_preview(self):
+        from unittest.mock import patch
+        from starlette.testclient import TestClient
+        from codex_blender import studio
+        from codex_blender.webapp import app
+        with tempfile.TemporaryDirectory() as temporary, patch.object(studio, 'DATA', Path(temporary)):
+            project = studio.create_project(studio.Draft(prompt='Automatic review'))
+            folder = studio.project_path(project['id'])
+            for name in ('old', 'current'):
+                review = folder/'unity-quality'/name/'shot-01/visual-review'
+                review.mkdir(parents=True)
+                (review/'decision.json').write_text(json.dumps({
+                    'status': 'approved' if name == 'current' else 'failed', 'reviewer': 'vision-model',
+                    'task': {'shot_index': 0, 'brief': {'title': name}}, 'images': [],
+                }))
+                (review.parents[1]/'preview-job.json').write_text(json.dumps({'id': name}))
+            studio.save_project(project['id'], unity_quality={
+                'report': str(folder/'unity-quality/current/review.json')})
+            base = f"/api/projects/{project['id']}/visual-reviews"
+            with TestClient(app) as client:
+                self.assertEqual(len(client.get(base).json()), 2)
+                rows = client.get(base+'?current=1').json()
+                self.assertEqual([(row['label'], row['status']) for row in rows], [('current', 'approved')])
+                studio.save_project(project['id'], quality_job='old')
+                rows = client.get(base+'?current=1').json()
+                self.assertEqual([(row['label'], row['status']) for row in rows], [('old', 'failed')])
+
     def test_local_api_serves_only_matching_project_evidence_and_requires_explicit_decision(self):
         from unittest.mock import patch
         from starlette.testclient import TestClient

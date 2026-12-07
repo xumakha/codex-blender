@@ -91,6 +91,44 @@ class PlannerCallsTests(unittest.TestCase):
                 self.call()
         self.assertEqual(worker.call_count, 1)
 
+    def test_oversized_unicode_request_is_blocked_before_cli_without_losing_project(self):
+        from codex_blender.planner_input import MAX_INPUT_BYTES
+        with patch.object(director.subprocess, 'run') as worker:
+            with self.assertRaisesRegex(director.PlannerInterrupted, 'Đầu vào.*quá lớn'):
+                director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+                    {'brief': 'đ' * (MAX_INPUT_BYTES // 2)}, 'Return JSON.', 'generate-box')
+        worker.assert_not_called()
+        self.assertEqual(studio.read_project(self.pid)['draft'], self.draft.model_dump(mode='json'))
+        self.assertIn('request not sent', (studio.project_path(self.pid)/'planning.log').read_text(encoding='utf-8'))
+
+    def test_large_invalid_output_does_not_overflow_the_retry_request(self):
+        from codex_blender.planner_input import MAX_INPUT_BYTES, input_bytes
+        requests = []
+
+        def run(command, **kwargs):
+            requests.append(kwargs['input'])
+            if len(requests) == 1:
+                Path(command[command.index('-o')+1]).write_text(
+                    json.dumps({'objects': [], 'unexpected': 'x' * MAX_INPUT_BYTES}), encoding='utf-8')
+                return subprocess.CompletedProcess(command, 0)
+            return self.successful(command, **kwargs)
+
+        with patch.object(director.subprocess, 'run', side_effect=run):
+            self.assertEqual(self.call(attempts=2), self.design)
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(all(input_bytes(request) <= MAX_INPUT_BYTES for request in requests))
+        self.assertIn('Validation errors:', requests[1])
+        self.assertNotIn('PREVIOUS INVALID OUTPUT:', requests[1])
+
+    def test_provider_input_limit_reports_cause_without_retrying_identical_request(self):
+        def run(command, **kwargs):
+            kwargs['stdout'].write('Input exceeds the maximum length: input_too_large\n')
+            return subprocess.CompletedProcess(command, 1)
+        with patch.object(director.subprocess, 'run', side_effect=run) as worker:
+            with self.assertRaisesRegex(director.PlannerInterrupted, 'đầu vào quá lớn'):
+                self.call(attempts=3)
+        worker.assert_called_once()
+
     def test_startup_access_denied_reports_the_cause_without_retrying_models(self):
         def run(command, **kwargs):
             kwargs['stdout'].write('Error: failed to initialize in-process app-server client: Access is denied. (os error 5)\n')

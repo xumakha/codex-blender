@@ -264,6 +264,8 @@ def plan_scene(pid, draft, root, auto_render=False, render_mode="video"):
     except Exception as exc:
         save_project(pid, state="error", pause_requested=False, error=str(exc), planning_detail=None,
                      failed_plan={'signature': signature(draft), 'auto_render': auto_render, 'mode': render_mode})
+        from .automatic_visual_review import schedule_if_pending
+        schedule_if_pending(pid, exc)
 
 
 def validate_voice_input(draft):
@@ -497,11 +499,17 @@ def prepare_and_render(pid, draft, scene, root, mode):
     except Exception as exc:
         save_project(pid, state="error", pause_requested=False, interrupted_stage='preparing_audio',
                      error="Chưa hoàn tất chuẩn bị video: "+str(exc))
+        from .automatic_visual_review import schedule_if_pending
+        schedule_if_pending(pid, exc)
 
 
 def control_render(pid, action):
     with LOCK:
         project = read_project(pid)
+        if action == 'pause' and (project.get('automatic_visual_review') or {}).get('status') == 'waiting':
+            from .automatic_visual_review import pause
+            pause(pid)
+            return read_project(pid)
         if project['state']=='paused' and action=='resume':
             return resume_process(pid)
         if project['state'] in {'planning','preparing_audio','exporting'}:

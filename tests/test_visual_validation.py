@@ -9,6 +9,34 @@ from codex_blender.visual_validation import inspect_frames, VisualReviewPending,
 
 
 class VisualValidationTests(unittest.TestCase):
+    def test_ai_review_uses_automatic_retry_budget_and_never_calls_the_manual_decision_api(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            image = folder/'frame.png'
+            image.write_bytes(b'controlled rendered evidence')
+            planner = Mock(return_value=PreviewReview(verdict='pass'))
+            with patch('codex_blender.manual_visual_review.decide', side_effect=AssertionError('No manual review')):
+                inspect_frames('p', None, folder, {}, [image], folder/'reviews', 'auto-review', planner)
+            self.assertEqual(planner.call_args.kwargs['attempts'], 2)
+            record = json.loads(next((folder/'reviews').glob('*.json')).read_text())
+            self.assertEqual(record['reviewer'], 'vision-model')
+            self.assertEqual(record['mode'], 'automatic')
+            self.assertEqual(record['status'], 'approved')
+
+    def test_user_pause_during_ai_review_is_preserved_without_a_failure_handoff(self):
+        from codex_blender.process_control import ProcessPaused
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            image = folder/'frame.png'
+            image.write_bytes(b'controlled rendered evidence')
+            planner = Mock(side_effect=ProcessPaused())
+            with self.assertRaises(ProcessPaused):
+                inspect_frames('p', None, folder, {}, [image], folder/'reviews', 'auto-review', planner)
+            record = json.loads(next((folder/'reviews').glob('*.json')).read_text())
+            self.assertEqual(record['status'], 'pending')
+            self.assertNotIn('error', record)
+
     def test_advisory_verdict_keeps_notes_without_blocking_or_requesting_a_repair(self):
         from unittest.mock import patch
         from codex_blender.models import ShotBrief, ShotDesign, VideoPlan

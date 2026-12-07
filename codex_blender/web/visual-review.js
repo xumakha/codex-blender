@@ -1,31 +1,50 @@
 const project=new URLSearchParams(location.search).get('project');
 const message=document.getElementById('message'), container=document.getElementById('reviews');
-const base=`/api/projects/${encodeURIComponent(project)}/visual-reviews`;
-const labels={pending:'Chờ duyệt',failed:'Cần sửa',approved:'Đã duyệt'};
+const projectURL=`/api/projects/${encodeURIComponent(project)}`,base=`${projectURL}/visual-reviews`;
+const labels={pending:'AI chưa hoàn tất kiểm tra',failed:'AI phát hiện vấn đề cần sửa',approved:'Đã kiểm tra'};
+let lastRows;
 async function load(){
-  const response=await fetch(base);const rows=await response.json();
-  if(!response.ok)throw new Error(rows.error||'Không tải được ảnh');
-  container.replaceChildren();message.textContent=rows.length?'':'Dự án chưa có ảnh cần duyệt.';
+  const [response,projectResponse]=await Promise.all([fetch(`${base}?current=1`),fetch(projectURL)]);
+  const [rows,state]=await Promise.all([response.json(),projectResponse.json()]);
+  if(!response.ok||!projectResponse.ok)throw new Error(rows.error||state.error||'Không tải được kết quả');
+  const automatic=state.automatic_visual_review,quality=state.unity_quality;
+  if(state.state==='paused'||state.pause_requested){
+    message.textContent='Quy trình đã tạm dừng theo yêu cầu. Ảnh và checkpoint vẫn được giữ lại.';
+  }else if(state.state==='error'&&automatic?.status==='waiting'){
+    message.textContent='AI đang tự kiểm tra hình ảnh và sẽ tự tiếp tục quy trình. Bạn không cần thao tác duyệt ảnh.';
+  }else if(state.state==='error'&&automatic?.status==='unavailable'){
+    message.textContent='AI chưa hoàn tất kiểm tra hình ảnh. Ảnh và tiến trình đã được giữ lại. '+(automatic.error||'');
+  }else if(['planning','preparing_audio'].includes(state.state)){
+    message.textContent=state.planning_detail||'AI đang chuẩn bị và kiểm tra hình ảnh tự động.';
+  }else if(state.state==='error'){
+    message.textContent=state.error||'Quy trình chưa hoàn tất. Ảnh và checkpoint đã được giữ lại.';
+  }else if(quality?.checked&&!quality.failed_shots?.length){
+    const next={rendering:'Video đang render.',completed:'Video đã hoàn tất.',failed:'Render chưa hoàn tất.'};
+    message.textContent=`Đã kiểm tra ${quality.checked} cảnh. ${next[state.job?.state]||'Các bước tiếp theo được thực hiện tự động.'}`;
+  }else{
+    message.textContent=state.planning_detail||(rows.length?'AI tự kiểm tra và sửa các cảnh chưa đạt.':'Dự án chưa có preview để AI kiểm tra.');
+  }
+  const signature=JSON.stringify(rows);
+  if(signature===lastRows)return;
+  lastRows=signature;
+  container.replaceChildren();
   for(const row of rows){
     const article=document.createElement('article'),title=document.createElement('h2');
-    title.textContent=`${labels[row.status]||row.status} · ${row.reviewer==='human'?'Người dùng':'AI'}`;
-    const detail=document.createElement('p');detail.textContent=[...(row.review?.issues||[]),...(row.review?.warnings||[]),row.error||''].filter(Boolean).join('\n');
+    const number=Number.isInteger(row.shot_index)?`Cảnh ${row.shot_index+1} · `:'';
+    title.textContent=`${number}${row.label||'Hình ảnh preview'} · ${labels[row.status]||row.status}`;
+    const detail=document.createElement('p');
+    detail.textContent=[...(row.review?.issues||[]),...(row.review?.warnings||[]),row.error||'',
+      row.reviewer==='human'?'Quyết định người dùng đã lưu từ trước.':''].filter(Boolean).join('\n');
     const frames=document.createElement('div');frames.className='frames';
     for(let i=0;i<row.image_count;i++){
       const image=document.createElement('img');image.src=`${base}/image?record=${encodeURIComponent(row.record)}&index=${i}`;image.alt=`Ảnh thực tế ${i+1}`;image.loading='lazy';frames.append(image);
     }
-    const note=document.createElement('textarea');note.placeholder='Nhận xét cụ thể: bộ phận, thời điểm và lỗi cần sửa';
-    article.append(title,detail,frames,note);
-    if(row.status==='approved'){note.remove();container.append(article);continue;}
-    for(const [approve,label] of [[true,'Duyệt các ảnh này'],[false,'Yêu cầu sửa']]){
-      const button=document.createElement('button');button.textContent=label;
-      button.onclick=async()=>{button.disabled=true;try{
-        const result=await fetch(base,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Request':'1'},body:JSON.stringify({record:row.record,approve,note:note.value})});
-        const value=await result.json();if(!result.ok)throw new Error(value.error||'Không lưu được');await load();
-      }catch(error){message.textContent=error.message;button.disabled=false;}};
-      article.append(button);
-    }
+    article.append(title,detail,frames);
     container.append(article);
   }
 }
-load().catch(error=>{message.textContent=error.message;});
+async function refresh(){
+  try{await load();}catch(error){message.textContent=error.message;}
+  setTimeout(refresh,3000);
+}
+refresh();

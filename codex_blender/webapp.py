@@ -385,14 +385,19 @@ async def lifespan(app):
         if data.get("state") in {"planning", "preparing_audio", "exporting"}:
             extra = {'asset_stage':'failed'} if data.get('kind') == 'asset-generation' else {}
             studio.save_project(p.parent.name, state="error", interrupted_stage=data['state'], error="Tác vụ đã bị ngắt khi đóng app. Tiến trình đã lưu; bấm Tiếp tục để xử lý phần còn lại.", **extra)
-    yield
+    from .automatic_visual_review import restore, stop
+    restore()
+    try:
+        yield
+    finally:
+        stop()
 
 
 async def visual_reviews(request):
     from .manual_visual_review import list_reviews, decide
     project=studio.project_path(request.path_params['pid'])
     if request.method=='GET':
-        return JSONResponse(await run_in_threadpool(list_reviews,project))
+        return JSONResponse(await run_in_threadpool(list_reviews,project,current=request.query_params.get('current')=='1'))
     body=await request.json()
     if type(body.get('approve')) is not bool:
         raise ValueError('Quyết định duyệt phải là true hoặc false')

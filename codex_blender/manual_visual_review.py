@@ -1,4 +1,4 @@
-"""Human review of retained actual frames, scoped to a local project's evidence."""
+"""Retained review evidence and legacy explicit decisions, scoped to a project."""
 import hashlib
 import json
 from pathlib import Path
@@ -23,13 +23,33 @@ def evidence_image(record, index, project, assets):
     return path
 
 
-def list_reviews(project):
+def list_reviews(project, *, current=False):
+    selected = project
+    if current:
+        try:
+            data = json.loads((project/'project.json').read_text(encoding='utf-8'))
+            job = data.get('quality_job')
+            active = next((path.parent for path in (project/'unity-quality').glob('*/preview-job.json')
+                           if job and json.loads(path.read_text(encoding='utf-8')).get('id') == job), None)
+            report = (data.get('unity_quality') or {}).get('report')
+            if active:
+                selected = active
+            elif report:
+                folder = Path(report).resolve().parent
+                if folder.is_relative_to(project.resolve()):
+                    selected = folder
+        except (OSError, ValueError, TypeError):
+            pass
     rows=[]
-    for path in project.rglob('visual-review/*.json'):
+    for path in selected.rglob('visual-review/*.json'):
         value=json.loads(path.read_text(encoding='utf-8'))
+        task=value.get('task',{})
         rows.append({'record':path.relative_to(project).as_posix(),'status':value.get('status'),
                      'review':value.get('review'), 'error':value.get('error'),
                      'image_count':len(value.get('images',[])),
+                     'shot_index':task.get('shot_index'),
+                     'label':task.get('brief',task.get('shot',task.get('requirement',{}))).get('title',
+                         task.get('requirement',{}).get('label','Hình ảnh thực tế')),
                      'reviewer':value.get('reviewer','vision-model')})
     return rows
 

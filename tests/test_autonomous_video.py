@@ -57,6 +57,30 @@ class AutonomousVideoTests(unittest.TestCase):
             studio.plan_scene(pid, draft, self.root)
         return pid, draft, studio.read_project(pid)
 
+    def test_vision_service_failure_keeps_the_direct_scene_for_automatic_review(self):
+        from codex_blender import automatic_visual_review as automatic
+        calls = Counter()
+
+        def planner(pid, draft, root, model, task, prompt, stage, validate=None, **options):
+            calls[stage] += 1
+            if stage.startswith('screenplay'):
+                value = VideoPlan(title='Ring', duration=1, style='3D', shots=[brief(1)])
+                return screenplay_result(value, draft, task, stage, validate, options)
+            if stage == 'shot-01':
+                self.assertFalse(task['repair_feedback'])
+                return mesh_design()
+            raise RuntimeError('Temporary vision service failure')
+
+        self.addCleanup(automatic.stop)
+        with patch.object(automatic.threading, 'Timer'):
+            pid, draft, project = self.build(planner)
+        self.assertEqual(project['state'], 'error')
+        self.assertEqual(project['automatic_visual_review']['status'], 'waiting')
+        self.assertEqual(calls['shot-01'], 1)
+        self.assertEqual(calls['shot-01-review'], 1)
+        self.assertEqual(project['generation']['repairs'], [])
+        self.assertFalse(list(studio.project_path(pid).rglob('last-failure.json')))
+
     def test_empty_library_and_missing_reference_with_all_modes(self):
         for mode in ('auto', 'library_first', 'full_ai'):
             with self.subTest(mode=mode):

@@ -2,6 +2,8 @@
 import re
 import unicodedata
 
+from .planner_input import TASK_BUDGET_BYTES, input_bytes, task_json
+
 
 def words(text):
     text=unicodedata.normalize('NFKD',text.casefold().replace('đ','d'))
@@ -32,6 +34,28 @@ def compact_model(model):
                 recipe[key] = compact
         item['prepared_assembly'] = recipe
     return item
+
+
+def catalog_batches(models, task, *, budget=None):
+    """Page complete recipes by serialized size without dropping library entries."""
+    budget = TASK_BUDGET_BYTES if budget is None else budget
+    base = input_bytes(task_json({**task, 'models': []}))
+    if base >= budget:
+        raise ValueError('Ngữ cảnh kiểm kê vượt giới hạn an toàn; cần chia nhỏ các mục kiểm kê. '
+                         'Các asset và checkpoint đã được giữ lại.')
+    batches, batch, size = [], [], base
+    for model in models:
+        item = compact_model(model)
+        length = input_bytes(task_json(item))
+        if base + length > budget:
+            raise ValueError(f'Asset {item.get("path", "")} có recipe vượt giới hạn an toàn; '
+                             'giữ nguyên recipe và checkpoint, cần chia asset thành các thành phần tái sử dụng.')
+        if batch and size + length + 1 > budget:
+            batches.append(batch)
+            batch, size = [], base
+        size += length + bool(batch)
+        batch.append(item)
+    return batches + [batch]
 
 
 def select_models(models,query,limit=64):

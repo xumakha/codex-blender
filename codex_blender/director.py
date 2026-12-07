@@ -303,6 +303,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
     from .planner_policy import choose_model, model_unavailable, suppress_model, scene_context, SPEED_GUIDANCE, transient_rate_limit
     from .planner_metrics import read_usage, record_call
     from .planner_process import has_planner_output, run_planner, startup_access_denied
+    from .planner_input import MAX_INPUT_BYTES, input_bytes, task_json as encode_task
     path = project_path(pid)
     if attempts is None:
         attempts = 1+(draft.max_repair_attempts if draft.auto_repair else 0)
@@ -382,7 +383,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
     if stage.startswith('shot-') and task.get('prepared_requirements'):
         from .planner_policy import compact_scene_context
         task = compact_scene_context(task)
-    task_json=json.dumps(task,ensure_ascii=False,separators=(',',':'))
+    task_json = encode_task(task)
     try:
         timeout = int(os.environ.get('CODEX_PLANNER_TIMEOUT_SECONDS', '1800'))
         if timeout <= 0:
@@ -395,6 +396,15 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
         timeout = min(timeout, timeout_seconds)
     for attempt in range(attempts):
         checkpoint(pid)
+        planner_input = full_instructions+feedback+'\nINPUT:\n'+task_json
+        size = input_bytes(planner_input)
+        if size > MAX_INPUT_BYTES:
+            with (path/'planning.log').open('a', encoding='utf-8') as log:
+                log.write(f'\nPlanner input preflight: stage={stage}, bytes={size}, '
+                          f'limit={MAX_INPUT_BYTES}; request not sent; checkpoints retained.\n')
+            raise PlannerInterrupted(f'Đầu vào bước {stage} quá lớn ({size} byte, '
+                f'giới hạn an toàn {MAX_INPUT_BYTES}). Cần chia nhỏ ngữ cảnh trước khi thử lại; '
+                'các asset và checkpoint đã được giữ lại. Chi tiết trong planning.log.')
         while True:
             checkpoint(pid)
             try:
@@ -423,7 +433,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                 log.write(f"Planner input: {len(task_json.encode('utf-8'))} task bytes; {len(full_instructions.encode('utf-8'))} instruction bytes\n");log.flush()
                 try:
                     process = run_planner(cmd, log_path=log_path, offset=offset, result=result,
-                        input=full_instructions+feedback+"\nINPUT:\n"+task_json,
+                        input=planner_input,
                         stdout=log, stderr=log, text=True, encoding="utf-8", cwd=ROOT, env=codex_environment(), timeout=timeout,
                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 except subprocess.TimeoutExpired:
@@ -485,6 +495,10 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                     'sau đó chọn Tiếp tục. Assets và checkpoint đã được giữ lại.')
             if 'Could not find home directory' in tail:
                 raise PlannerInterrupted(f'Codex không tìm thấy thư mục người dùng ở bước {stage}. Khởi động lại Studio để nạp môi trường HOME/CODEX_HOME rồi chọn Tiếp tục. Assets và checkpoint đã được giữ lại.')
+            if 'input_too_large' in tail or 'Input exceeds the maximum length' in tail:
+                raise PlannerInterrupted(f'Codex từ chối đầu vào quá lớn ở bước {stage}; '
+                    'cần chia nhỏ ngữ cảnh trước khi thử lại. Các asset và checkpoint đã được giữ lại. '
+                    'Chi tiết trong planning.log.')
             if 'usage limit' in tail.casefold():
                 raise PlannerInterrupted(f'Codex đã chạm giới hạn usage ở bước {stage}. Xem planning.log để biết thời gian thử lại, rồi chọn Tiếp tục.')
             if any(value in tail.casefold() for value in ('insufficient_quota','quota_exceeded','exceeded your current quota')):
@@ -517,8 +531,10 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                 ) from exc
             if attempt + 1 == attempts:
                 raise ValueError(f"Kế hoạch chưa đáp ứng prompt ở bước {stage}: {exc}") from exc
-            feedback = ("\nCorrect the previous invalid output. Validation errors:\n" + str(exc)
-                + "\nPREVIOUS INVALID OUTPUT:\n" + result.read_text(encoding='utf-8'))
+            feedback = '\nCorrect the previous invalid output. Validation errors:\n' + str(exc)[:20000]
+            previous = '\nPREVIOUS INVALID OUTPUT:\n' + result.read_text(encoding='utf-8')
+            if input_bytes(full_instructions+feedback+previous+'\nINPUT:\n'+task_json) <= MAX_INPUT_BYTES:
+                feedback += previous
 
 
 class PreviewReview(FunctionalReview):
@@ -886,17 +902,21 @@ def prepared_shots(pid, draft, root, plan, preparation, cache, preparation_key, 
     for index in range(total):
         try:
             run(index)
+        except VisualReviewPending:
+            raise
         except ProcessPaused:
             raise
-        except (ValueError, VisualReviewPending, PlannerTimedOut) as exc:
+        except (ValueError, PlannerTimedOut) as exc:
             pending[index] = exc
     if draft.auto_repair and draft.max_repair_attempts:
         for index, failure in list(pending.items()):
             try:
                 run(index, failure)
+            except VisualReviewPending:
+                raise
             except ProcessPaused:
                 raise
-            except (ValueError, VisualReviewPending, PlannerTimedOut) as exc:
+            except (ValueError, PlannerTimedOut) as exc:
                 pending[index] = exc
             else:
                 pending.pop(index)
@@ -1228,9 +1248,13 @@ def plan_direct_project(pid, draft, root, auto_render=False, render_mode="video"
                     progress['severity'] = None
                     design = candidate
                     break
+                except VisualReviewPending:
+                    # Keep the generated design and cached frames. An AI service
+                    # outage is retried by Studio without rejecting the scene.
+                    raise
                 except ProcessPaused:
                     raise
-                except (ValueError, VisualReviewPending, PlannerTimedOut) as exc:
+                except (ValueError, PlannerTimedOut) as exc:
                     if candidate is not None:
                         rejected.add(hashlib.sha256(candidate.model_dump_json().encode()).hexdigest())
                     feedback = {'error': str(exc), 'rejected_designs': sorted(rejected),

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pydantic import Field
 
-from .asset_context import compact_model, select_models
+from .asset_context import catalog_batches, compact_model, select_models
 from .asset_preparation import (AssetPreparation, PreparedRequirement, POLICY_VERSION, PREPARE,
                                 check_models, fingerprint, validate_preparation, validate_requirement)
 from .jobs import write_json
@@ -75,6 +75,8 @@ preserving their geometry and local pivots and the destination's existing assemb
 Do not also return a fix for either endpoint of a transfer in the same response.
 For unresolved geometry search the supplied current catalog. If nothing suitable exists, return
 the same requirement and missing brief unchanged. Do not redesign already completed assemblies.
+The supplied catalog may be one page of a larger library. Existing valid model paths and recipe
+dependencies may belong to other pages. The app searches remaining pages for unresolved geometry.
 '''
 
 AUDIT = '''Audit EVERY physical detail and action in the complete prompt against the retained
@@ -536,6 +538,59 @@ class InventorySession:
         return selected
 
     def repair(self, targets=None, *, expanded=False):
+        if expanded:
+            return self.expanded_lookup(targets)
+        return self.repair_batch(targets)
+
+    def expanded_lookup(self, targets):
+        requested = {item['token'] for item in targets}
+        # Stable page identities survive interruption. Only a changed library
+        # restarts lookup; validated completed assemblies are never targets.
+        search = self.state.get('expanded_search', {})
+        if search.get('library') != self.library_key:
+            search = {'library': self.library_key, 'pages': {}, 'paths': {}}
+        search.setdefault('paths', {})
+        self.state['expanded_search'] = search
+        remaining_models = self.models
+        while remaining_models:
+            checkpoint(self.pid)
+            pending = [{'token': entry['token'], 'requirement': entry['value'],
+                        'error': entry['value']['missing']}
+                       for entry in self.parts()[0] if entry['token'] in requested
+                       and entry['value'].get('missing')]
+            if not pending:
+                break
+            tokens = {item['token'] for item in pending}
+            search = self.state['expanded_search']
+            checked = {token: set() for token in tokens}
+            for page, completed in search['pages'].items():
+                for token in tokens & set(completed):
+                    checked[token].update(search['paths'].get(page, []))
+            remaining_models = [model for model in remaining_models
+                                if any(model['path'] not in checked[token] for token in tokens)]
+            if not remaining_models:
+                break
+            context = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION,
+                       'unresolved_requirements': pending,
+                       'retained_requirements': [_summary(entry['value']) for entry in self.parts()[0]
+                                                 if entry['token'] not in tokens]}
+            models = catalog_batches(remaining_models, context)[0]
+            remaining_models = remaining_models[len(models):]
+            key = fingerprint(models)
+            paths = {model['path'] for model in models}
+            done = {token for token in tokens if paths <= checked[token]}
+            pending = [item for item in pending if item['token'] not in done]
+            if not pending:
+                continue
+            self.repair_batch(pending, expanded=True, models=models)
+            search = self.state['expanded_search']
+            search['pages'][key] = sorted(done | {item['token'] for item in pending})
+            search['paths'][key] = sorted(paths)
+            self.save()
+        self.state['searched_library'] = self.library_key
+        self.save()
+
+    def repair_batch(self, targets=None, *, expanded=False, models=None):
         _, invalid = self.parts()
         pending = targets if targets is not None else invalid
         budget = 1+(self.draft.max_repair_attempts if self.draft.auto_repair else 0) if expanded else (
@@ -545,13 +600,16 @@ class InventorySession:
                 return
             checkpoint(self.pid)
             requested = {item['token'] for item in pending}
-            models = [compact_model(m) for m in self.models] if expanded else self.repair_models(pending)
-            task = {'prompt': self.draft.prompt, 'models': models, 'asset_policy': POLICY_VERSION,
+            candidates = models if expanded else self.repair_models(pending)
+            task = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION,
                     'unresolved_requirements' if expanded else 'invalid_requirements': pending,
                     'retained_requirements': [_summary(entry['value']) for entry in self.parts()[0]
                                               if entry['token'] not in requested]}
             if attempt:
-                task['repair_feedback'] = {'repair_attempt': attempt, 'error': '; '.join(self.batch_errors)}
+                task['repair_feedback'] = {'repair_attempt': attempt, 'error': '; '.join(self.batch_errors)[:20000]}
+            # Repairs use relevant candidates; a later expanded lookup visits
+            # every library page if geometry remains unresolved.
+            task['models'] = candidates if expanded else catalog_batches(candidates, task)[0]
             self.batch_errors = []
             self.applied = set()
             captured = False
@@ -574,9 +632,6 @@ class InventorySession:
                 if not captured:
                     capture(result.model_dump_json())
                 valid(result)
-                if expanded:
-                    self.state['searched_library'] = self.library_key
-                    self.save()
                 return
             except ValueError as exc:
                 if not self.batch_errors:
@@ -600,7 +655,6 @@ class InventorySession:
                 self.state.setdefault('repair_fallbacks', []).append({
                     'tokens': [item['token'] for item in pending],
                     'errors': self.batch_errors[:], 'strategy': 'complete_missing_assets'})
-                self.state['searched_library'] = self.library_key
                 self.save()
                 return
             raise ValueError('Đã giữ các mục hợp lệ; kiểm kê còn lỗi: '+
@@ -609,6 +663,35 @@ class InventorySession:
     def audit(self):
         if self.state.get('audit_version') == AUDIT_VERSION:
             return
+        self.state.setdefault('audit_pages', [])
+        checked = set(self.state.get('audit_checked_models', []))
+        remaining_models = [model for model in self.models if fingerprint(compact_model(model)) not in checked]
+        # Audit still runs once when the configured library is empty.
+        while remaining_models or (not self.models and not self.state['audit_pages']):
+            checkpoint(self.pid)
+            inventory = self.preparation()
+            context = {'prompt': self.draft.prompt, 'retained_requirements': [_summary(row.model_dump(mode='json'))
+                       for row in inventory.requirements], 'constraints': inventory.constraints,
+                       'asset_policy': POLICY_VERSION}
+            models = catalog_batches(remaining_models, context)[0]
+            remaining_models = remaining_models[len(models):]
+            key = fingerprint(models)
+            if key not in self.state['audit_pages']:
+                self.audit_batch(models, key)
+        # An addition found on one page may already exist on a different page.
+        # Finish its library lookup before asking generation to create geometry.
+        if len(self.state['audit_pages']) > 1:
+            tokens = set(self.state.get('audit_lookup_tokens', []))
+            pending = [{'token': entry['token'], 'requirement': entry['value'],
+                        'error': entry['value']['missing']}
+                       for entry in self.parts()[0] if entry['token'] in tokens and entry['value'].get('missing')]
+            if pending:
+                self.expanded_lookup(pending)
+        self.state.pop('audit_lookup_tokens', None)
+        self.state['audit_version'] = AUDIT_VERSION
+        self.save()
+
+    def audit_batch(self, models, page_key):
         inventory = self.preparation()
         known = {row.id for row in inventory.requirements}
 
@@ -665,6 +748,7 @@ class InventorySession:
                         messages.append('Audit thêm ID trùng nhau.')
                 else:
                     self._add([row])
+                    self.state.setdefault('audit_lookup_tokens', []).append(self.state['entries'][-1]['token'])
             for raw_issue in issues:
                 try:
                     issue = InventoryIssue.model_validate(raw_issue)
@@ -677,7 +761,10 @@ class InventorySession:
                     messages.append(str(exc))
             self._constraints(constraints)
             if not messages:
-                self.state['audit_version'] = AUDIT_VERSION
+                self.state['audit_pages'].append(page_key)
+                checked = set(self.state.get('audit_checked_models', []))
+                checked.update(fingerprint(model) for model in models)
+                self.state['audit_checked_models'] = sorted(checked)
             captured = True
             self.save()
             if messages:
@@ -687,13 +774,13 @@ class InventorySession:
             report = self.planner(self.pid, self.draft, self.root, InventoryAudit,
             {'prompt': self.draft.prompt, 'retained_requirements': [_summary(row.model_dump(mode='json'))
              for row in inventory.requirements], 'constraints': inventory.constraints,
-             'models': [compact_model(m) for m in self.models], 'asset_policy': POLICY_VERSION},
+             'models': models, 'asset_policy': POLICY_VERSION},
                 PREPARE+AUDIT, 'assets-audit', valid, attempts=1, on_response=capture)
             if not captured:
                 valid(report)
                 capture(report.model_dump_json())
         except ValueError:
-            if self.state.get('audit_version') != AUDIT_VERSION:
+            if page_key not in self.state['audit_pages']:
                 raise
         self.repair()
 
@@ -701,9 +788,11 @@ class InventorySession:
         self.save()
         if not self.state['entries']:
             candidates = select_models(self.models, self.draft.prompt)
+            task = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION}
+            candidates = catalog_batches(candidates, task)[0]
             try:
                 result = self.planner(self.pid, self.draft, self.root, AssetPreparation,
-                    {'prompt': self.draft.prompt, 'models': candidates, 'asset_policy': POLICY_VERSION},
+                    {**task, 'models': candidates},
                     PREPARE, 'assets', lambda value: validate_preparation(
                         value, self.models, self.draft.prompt, self.root), attempts=1, on_response=self.capture_full)
                 if not self.state['entries']:
