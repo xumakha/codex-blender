@@ -12,6 +12,25 @@ from codex_blender import unity_quality as quality
 
 
 class UnityQualityTests(unittest.TestCase):
+    def test_explicit_resume_rechecks_failed_evidence_once_and_retains_accepted_shots(self):
+        self.draft.auto_repair = False
+        def blocked(pid,draft,root,schema,task,*args,**kwargs):
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],
+                issues=['Main action unreadable'] if task['shot_index']==0 else [])])
+        with patch('codex_blender.director.call_planner',side_effect=blocked):
+            with self.assertRaises(ValueError):
+                quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+        key=quality.visual_key(self.scene,self.assets)
+        (self.root/'project.json').write_text(json.dumps({'draft':self.draft.model_dump(mode='json'),'unity_quality_recheck':
+            {'id':'explicit-retry','visual_key':key,'shots':[0]}}))
+        def reviewed(pid,draft,root,schema,task,*args,**kwargs):
+            self.assertEqual(task['shot_index'],0)
+            self.assertEqual(task['explicit_recheck'],'explicit-retry')
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=0)])
+        with patch('codex_blender.director.call_planner',side_effect=reviewed) as calls:
+            quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+            quality.review_scene('project',self.draft,self.scene,self.catalog,self.assets)
+        calls.assert_called_once()
     def test_render_checks_required_instances_even_when_the_storyboard_signature_matches(self):
         from codex_blender import studio
         from codex_blender.models import GeometryElement
@@ -323,6 +342,84 @@ class UnityQualityTests(unittest.TestCase):
         self.assertEqual(fixed.model_dump(mode='json'),expected)
         self.assertEqual(layout.model_dump(mode='json'),before)
 
+    def test_lighting_patch_changes_only_requested_lighting_and_accepts_zero_or_empty(self):
+        layout = quality.layouts_from_scene(self.scene, self.catalog).shots[0]
+        layout.lights = [quality.AreaLight(location=(1, -2, 3), energy=600)]
+        before = layout.model_copy(deep=True)
+        lights = [quality.AreaLight(location=(0, -4, 2), energy=2400, color='#FFE0AA')]
+        patch = quality.UnityShotRepair(shot_index=0, ambient=.12, lights=lights)
+        fixed = quality.apply_shot_repair(layout, patch, self.catalog)
+        expected = before.model_copy(update={'ambient': .12, 'lights': lights})
+        self.assertEqual(fixed, expected)
+        self.assertEqual(layout, before)
+        patch.lights[0].energy = 1
+        self.assertEqual(fixed.lights[0].energy, 2400)
+        cleared = quality.apply_shot_repair(layout,
+            quality.UnityShotRepair(shot_index=0, ambient=0, lights=[]), self.catalog)
+        self.assertEqual(cleared.ambient, 0)
+        self.assertEqual(cleared.lights, [])
+
+    def test_framing_suggestion_does_not_bypass_a_required_lighting_repair(self):
+        reviews = []
+        self.scene.shots[1].camera.projection = 'orthographic'
+        for file in (self.output/'review').glob('shot_02_*.pose.json'):
+            data = json.loads(file.read_text())
+            data['objects'] = [{'screen_rect': [-.2, .2, 1.2, .8], 'nearest_depth': 2}]
+            file.write_text(json.dumps(data))
+
+        def planner(pid, draft, root, schema, task, *args, **kwargs):
+            if schema is quality.UnityShotRepair:
+                self.assertIn('framing_suggestion', task)
+                self.assertEqual(len(task['samples']), 5)
+                return quality.UnityShotRepair(shot_index=1, ambient=.12,
+                    lights=[quality.AreaLight(location=(1, -3, 2), energy=3000)])
+            index = task['shot_index']
+            reviews.append(index)
+            issues = ['Core lighting contrast unreadable'] if index == 1 and reviews.count(1) == 1 else []
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=index, issues=issues)])
+
+        with patch('codex_blender.director.call_planner', side_effect=planner):
+            result = quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.assertEqual(reviews, [0, 1, 1])
+        self.assertEqual(result.shots[0], self.scene.shots[0])
+        self.assertEqual(result.shots[1].camera, self.scene.shots[1].camera)
+        self.assertEqual(result.shots[1].ambient, .12)
+        self.assertEqual(result.shots[1].lights[0].energy, 3000)
+
+    def test_resume_supplies_prior_failed_correction_and_reports_actual_remaining_issue(self):
+        from codex_blender.director import PlannerInterrupted
+        from codex_blender.visual_validation import VisualReviewPending
+        self.draft.max_repair_attempts = 2
+
+        def first(pid, draft, root, schema, task, *args, **kwargs):
+            if schema is quality.UnityShotRepair:
+                return quality.UnityShotRepair(shot_index=1, ambient=.2)
+            if task['shot_index'] == 1 and task['layout']['ambient'] == .2:
+                raise PlannerInterrupted('Retained for resume')
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],
+                issues=['Main contrast missing'] if task['shot_index'] == 1 else [])])
+
+        with patch('codex_blender.director.call_planner', side_effect=first):
+            with self.assertRaises(VisualReviewPending):
+                quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.draft.max_repair_attempts = 1
+
+        def resumed(pid, draft, root, schema, task, *args, **kwargs):
+            if schema is quality.UnityShotRepair:
+                self.assertEqual(task['repair_history'][-1]['issues'], ['Main contrast missing'])
+                self.assertEqual(task['repair_history'][-1]['repair']['ambient'], .2)
+                return quality.UnityShotRepair(shot_index=1, ambient=.1)
+            if schema is quality.UnityLayout:
+                layout = quality.UnityLayout.model_validate(task['previous'])
+                layout.ambient = .05
+                return layout
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=task['shot_index'],
+                issues=['Window remains invisible'] if task['shot_index'] == 1 else [])])
+
+        with patch('codex_blender.director.call_planner', side_effect=resumed):
+            with self.assertRaisesRegex(ValueError, 'Cảnh 2: Window remains invisible.*review.json'):
+                quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+
     def test_root_patch_adjusts_motion_without_dropping_visibility_or_node_keys(self):
         layout=quality.layouts_from_scene(self.scene,self.catalog).shots[0]
         layout.placements[0].location=(0,0,0)
@@ -364,6 +461,18 @@ class UnityQualityTests(unittest.TestCase):
         self.assertEqual(set(task['assemblies']['hero']),{'name','bounds'})
         self.assertNotIn('narration',task['brief'])
         self.assertEqual(task['previous']['node_tracks'][0]['node'],'arm')
+
+    def test_repair_geometry_keeps_authored_offset_when_rotating_a_placement(self):
+        self.catalog['hero']['bounds'] = [[-1, -6, 0], [1, -4, 2]]
+        layout = quality.layouts_from_scene(self.scene, self.catalog).shots[0]
+        layout.placements[0].location = (3, -8, .2)
+        layout.placements[0].rotation = (0, 0, 180)
+        task = quality.repair_task(quality._plan(self.scene, self.draft).shots[0], layout, [], self.catalog)
+        geometry = task['placement_geometry']['hero']
+        self.assertEqual(geometry['local_bounds_center'], [0, -5, 1])
+        for actual, expected in zip(geometry['rest_world_bounds'], [[2, -4, .2], [4, -2, 2.2]]):
+            for value, target in zip(actual, expected):
+                self.assertAlmostEqual(value, target)
 
     def test_quality_timeout_configuration_is_validated(self):
         with patch.dict(quality.os.environ,{'CODEX_UNITY_QUALITY_TIMEOUT_SECONDS':'60'}):

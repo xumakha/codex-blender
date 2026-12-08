@@ -1,6 +1,8 @@
 # Development and asset reuse
 
 - Preserve existing projects, preferences, voice controls, saved progress, pause/resume and render frames.
+  When the user deletes a project, cancel its jobs and remove its exclusive outputs/frames and
+  outputs/review caches. Keep exported MP4s, reusable assets and jobs shared with live projects.
 - Search `assets/asset_registry.json` and the configured library before creating geometry. Reuse a finished
   asset first, then assemble existing parts, then add a reusable procedural primitive. Custom meshes are last.
 - Never rebuild the library for every video. `scripts/build_procedural_library.py --resume` is an explicit
@@ -35,3 +37,6 @@
   and rig geometry, not guessed topic rules. Repair failed shots only, recheck them, and retain approved work.
 - Keep quality reports and pause/resume checkpoints. Do not publish a video with unresolved critical visual
   issues or claim that sampled stills prove continuous collision-free animation.
+- Automatically resume visual review and repair failed shots from retained checkpoints. Do not require
+  manual Continue or approval for recoverable visual failures. Respect explicit user pauses, preserve
+  approved shots, and retain a durable retry budget across restarts and changing review evidence.

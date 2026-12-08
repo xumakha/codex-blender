@@ -7,6 +7,34 @@ from codex_blender.manual_visual_review import decide, list_reviews, record_path
 
 
 class ManualVisualReviewTests(unittest.TestCase):
+    def test_current_list_hides_decisions_whose_sheet_was_replaced_but_keeps_history(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project=Path(temporary);reviews=project/'visual-review';reviews.mkdir()
+            image=project/'sheet.jpg';image.write_bytes(b'new sheet')
+            for name,raw in [('old',b'old sheet'),('current',b'new sheet')]:
+                (reviews/(name+'.json')).write_text(json.dumps({'status':'failed',
+                    'images':[{'path':str(image),'sha256':hashlib.sha256(raw).hexdigest()}]}))
+            self.assertEqual(len(list_reviews(project)),2)
+            current=list_reviews(project,current=True)
+            self.assertEqual([row['record'] for row in current],['visual-review/current.json'])
+    def test_new_decision_retains_ai_notes_and_supersedes_cached_whole_video_approval(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project=Path(temporary)
+            folder=project/'unity-quality'/'key'
+            reviews=folder/'shot-01'/'visual-review';reviews.mkdir(parents=True)
+            image=folder/'frame.png';image.write_bytes(b'actual fixture frame')
+            record=reviews/'decision.json'
+            record.write_text(json.dumps({'status':'failed','reviewer':'vision-model',
+                'review':{'issues':['Original AI issue'],'warnings':[]},
+                'images':[{'path':str(image),'sha256':hashlib.sha256(image.read_bytes()).hexdigest()}]}))
+            approval=folder/'approved.json';approval.write_text('{"revision":7,"visual_key":"key"}')
+            relative=record.relative_to(project).as_posix()
+            decide(project,project,relative,True,'I reviewed these frames')
+            saved=json.loads(record.read_text())
+            self.assertEqual(saved['reviewer'],'human')
+            self.assertEqual(saved['original_decision']['review']['issues'],['Original AI issue'])
+            self.assertEqual(json.loads(approval.read_text())['superseded_by'],relative)
+            self.assertEqual(json.loads(approval.read_text())['visual_key'],'key')
     def test_current_results_exclude_historical_decisions_and_follow_the_active_preview(self):
         from unittest.mock import patch
         from starlette.testclient import TestClient

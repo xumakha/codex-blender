@@ -125,6 +125,17 @@ def control(job_id, action):
 
 
 def submit(spec: SceneSpec, mode="preview", asset_root=None, *, project_name=None, project_id=None):
+    if project_id:
+        from . import studio
+        # Deletion and ownership publication are atomic: no late worker may
+        # create untracked frame caches after the project tombstone is written.
+        with studio.LOCK:
+            studio.project_path(project_id)
+            return _submit(spec,mode,asset_root,project_name=project_name,project_id=project_id)
+    return _submit(spec,mode,asset_root,project_name=project_name)
+
+
+def _submit(spec: SceneSpec, mode="preview", asset_root=None, *, project_name=None, project_id=None):
     if mode not in {"preview", "video"}:
         raise ValueError("Mode must be preview or video")
     asset_root = asset_root or assets_dir()

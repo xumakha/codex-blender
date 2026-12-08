@@ -13,7 +13,7 @@ def words(text):
 
 def compact_model(model):
     keys=('path','name','dimensions','category','rigged','movable_parts','animation_support',
-          'attachment_points','pivot','component_assets','assembly_recipe','prepared_assembly')
+          'attachment_points','pivot','component_assets','assembly_recipe','prepared_assembly','recipe_summary')
     item={k:model[k] for k in keys if k in model}
     if model.get('description'):item['description']=model['description'][:200]
     if model.get('tags'):item['tags']=model['tags'][:10]
@@ -33,6 +33,24 @@ def compact_model(model):
                         compact.append(raw)
                 recipe[key] = compact
         item['prepared_assembly'] = recipe
+    return item
+
+
+def model_index(model):
+    """Searchable identity and capabilities; detailed recipes stay on disk."""
+    item = {key: model[key] for key in ('path', 'name', 'dimensions', 'category', 'rigged',
+            'animation_support', 'pivot') if key in model}
+    if model.get('description'):
+        item['description'] = model['description'][:200]
+    if model.get('tags'):
+        item['tags'] = model['tags'][:10]
+    recipe = model.get('prepared_assembly')
+    if isinstance(recipe, dict):
+        objects, rigs = recipe.get('objects', []), recipe.get('rigs', [])
+        item['recipe_summary'] = {'object_count': len(objects),
+            'parts': [obj.get('name') for obj in objects[:32]],
+            'rigs': [{'name': rig.get('name'), 'bone_count': len(rig.get('bones', []))} for rig in rigs],
+            'detail_available': True}
     return item
 
 

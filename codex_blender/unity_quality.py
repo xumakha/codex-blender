@@ -6,15 +6,22 @@ from pathlib import Path
 import time
 from pydantic import Field
 
-from .models import Model, ShotBrief, VideoPlan, Camera, Keyframe, NodeTrack
+from .models import Model, ShotBrief, VideoPlan, Camera, AreaLight, Keyframe, NodeTrack
 from .jobs import write_json
 from .unity_planner import UnityLayout, UnityLayouts, Placement, PlacementTransform, Label, build_scene
 from .visual_review_policy import FUNCTIONAL_REVIEW, FunctionalReview
 from .unity_layout_cache import LayoutContracts, review_brief, review_contract, save_layout_checkpoint
 
-REVISION = 6
-ACCEPTED_REVISIONS = {1, 2, 3, 4, 5, REVISION}
+REVISION = 7
+ACCEPTED_REVISIONS = {1, 2, 3, 4, 5, 6, REVISION}
 VISUAL_REVISION = 1  # A policy change must not invalidate geometry/preview checkpoints.
+
+
+class UnityQualityBlocked(ValueError):
+    """A retained visual blocker eligible for automatic checkpoint recovery."""
+    def __init__(self, message, *, record):
+        super().__init__(message)
+        self.record = str(record)
 
 
 class ShotReview(FunctionalReview):
@@ -40,6 +47,8 @@ class PlacementMotionRepair(Model):
 class UnityShotRepair(Model):
     shot_index: int = Field(ge=0, le=59)
     camera: Camera | None = None
+    ambient: float | None = Field(default=None, ge=0, le=10)
+    lights: list[AreaLight] | None = Field(default=None, max_length=10)
     placements: list[PlacementTransform] = Field(default_factory=list, max_length=60)
     motion_edits: list[PlacementMotionRepair] = Field(default_factory=list, max_length=20)
     node_edits: list[NodeTrack] = Field(default_factory=list, max_length=40)
@@ -59,6 +68,18 @@ REPAIR = '''Fix ONLY the demonstrated blocking functional issues in this one ren
 Return a small JSON patch: its exact shot_index, camera (null to retain it), and ONLY changed
 placement transforms. Empty placements retains all existing placements. Use actual bounds and
 the supplied sampled frames. Prefer a clear camera angle or moving an occluded subject into view.
+ambient/lights=null retains lighting; provide them when the demonstrated defect concerns illumination
+or contrast. Unity's first light is directional, aimed from its location at the world origin; remaining
+lights are point lights. Intensity=clamp(energy/1200,0.05,8), point range=60, only the first casts shadows.
+Lights are constant throughout the shot. Making a lamp mesh visible does not make it emit light.
+Do not claim unsupported light animation. Use existing prepared parts and readable staging.
+The optional framing suggestion only fits bounds: it cannot fix occlusion, illumination or action.
+Use sampled timestamps, node_defaults and authored pivots to understand the retained part states.
+Assembly bounds and part pivots can be far from (0,0,0). A placement location is the wrapper origin,
+NOT its feet or geometry center. For a local anchor p, world=location+R*(scale*p); compensate this
+offset when turning/moving the root. placement_geometry gives REST bounds, not animated/collision proof.
+Address warnings only where needed to resolve the blocker. Avoid changes already shown ineffective
+in repair_history; retain successful earlier changes while fixing the remaining demonstrated defect.
 Coordinates are Blender Z-up meters, rotations in degrees, scales strictly positive.
 Preserve existing placement names and requirement identities. A new placement may reference only
 a supplied assembly. The app retains and adjusts existing root animation for transform changes.
@@ -82,6 +103,10 @@ def apply_shot_repair(layout, patch, catalog):
     result = layout.model_copy(deep=True)
     if patch.camera is not None:
         result.camera = patch.camera.model_copy(deep=True)
+    if patch.ambient is not None:
+        result.ambient = patch.ambient
+    if patch.lights is not None:
+        result.lights = [light.model_copy(deep=True) for light in patch.lights]
     existing = {item.name: item for item in result.placements}
     for edit in patch.placements:
         if any(value <= 0 for value in edit.scale):
@@ -115,17 +140,36 @@ def apply_shot_repair(layout, patch, catalog):
     return result
 
 
-def repair_task(plan, layout, issues, catalog):
+def repair_task(plan, layout, issues, catalog, *, samples=None, warnings=None, history=None):
+    from itertools import product
+    from .assembly_motions import _rotation_scale, _apply
     used = {item.requirement for item in layout.placements}
     used.update(element.requirement_id for element in plan.elements if element.requirement_id)
+    placement_geometry = {}
+    for placement in layout.placements:
+        bounds = catalog[placement.requirement].get('bounds')
+        if not bounds:
+            continue
+        matrix = _rotation_scale(placement.model_dump())
+        corners = [tuple(a+b for a,b in zip(placement.location, _apply(matrix, point)))
+                   for point in product(*zip(*bounds))]
+        placement_geometry[placement.name] = {
+            'local_bounds':bounds,
+            'rest_world_bounds':[[min(point[i] for point in corners) for i in range(3)],
+                                 [max(point[i] for point in corners) for i in range(3)]],
+            'local_bounds_center':[(a+b)/2 for a,b in zip(*bounds)]}
     return {'shot_index':layout.shot_index,
             'brief':{'title':plan.title,'duration':plan.end-plan.start,'setting':plan.setting,'actions':plan.actions,
                      'required':[{'label':e.label,'requirement':e.requirement_id} for e in plan.elements]},
             'previous':layout.model_dump(mode='json',exclude_defaults=True,exclude_none=True),
             'issues':issues,
+            'warnings':warnings or [],
+            'samples':samples or [],
+            'repair_history':history or [],
+            'placement_geometry':placement_geometry,
             'assemblies':{name:{key:item.get(key) for key in ('name','bounds')}
                           for name,item in catalog.items() if name in used},
-            'motion_geometry':{name:{key:item.get(key) for key in ('nodes','rigs','rig_geometry','spatial')}
+            'motion_geometry':{name:{key:item.get(key) for key in ('nodes','rigs','rig_geometry','spatial','node_defaults')}
                                for name,item in catalog.items() if name in used}}
 
 
@@ -363,14 +407,17 @@ def _sheet(output, index, target):
     width = 288
     with Image.open(files[0]) as first:
         height = round(width*first.height/first.width)
-    sheet = Image.new('RGB',(width*len(files),height+30),'#202020')
+    gap, header = 20, 30
+    sheet = Image.new('RGB',((width+gap)*len(files)+gap,height+header+30),'#202020')
     draw = ImageDraw.Draw(sheet)
     telemetry = []
     for column, file in enumerate(files):
         with Image.open(file) as frame:
-            sheet.paste(frame.resize((width,height)),(column*width,0))
+            left = gap+column*(width+gap)
+            sheet.paste(frame.resize((width,height)),(left,header))
         pose = json.loads(Path(str(file)+'.pose.json').read_text(encoding='utf-8'))
-        draw.text((column*width+8,height+7),f"Shot {index+1} / {pose['time']:.2f}s",fill='white')
+        draw.text((left+8,7),f"FRAME {column+1} / SHOT {index+1}",fill='white')
+        draw.text((left+8,height+header+7),f"{pose['time']:.2f}s",fill='white')
         telemetry.append(pose)
     sheet.save(target)
     return telemetry
@@ -382,8 +429,13 @@ def review_scene(pid, draft, scene, catalog, root):
     from .process_control import ProcessPaused, checkpoint
     from .progress import update
     path = studio.project_path(pid)
+    try:
+        recheck = json.loads((path/'project.json').read_text(encoding='utf-8')).get('unity_quality_recheck') or {}
+    except (OSError, ValueError):
+        recheck = {}
     _seed_presence(path,root,draft)
     seen = set()
+    repair_history = {}
     while True:
         key = visual_key(scene,root)
         if key in seen:
@@ -399,6 +451,15 @@ def review_scene(pid, draft, scene, catalog, root):
         candidate = replace_failed(scene,layouts_from_scene(scene,catalog),repaired,saved['failed'],catalog,draft,root)
         if saved['source'] != key or saved['target'] != visual_key(candidate,root):
             raise ValueError('Unity correction checkpoint no longer matches the scene')
+        previous_report = continuation.parent/'review.json'
+        if previous_report.exists():
+            previous = UnityQualityReview.model_validate_json(previous_report.read_text(encoding='utf-8'))
+            for row in previous.shots:
+                if row.issues and row.shot_index in saved['failed']:
+                    repair_history.setdefault(row.shot_index, []).append({
+                        'visual_key':key, 'issues':row.issues,
+                        'repair':next(item.model_dump(mode='json',exclude_defaults=True)
+                                      for item in repaired.shots if item.shot_index == row.shot_index)})
         scene = candidate
     attempts = draft.max_repair_attempts if draft.auto_repair else 0
     final_attempt = attempts + int(attempts > 0)  # One simpler restaging pass after local repairs.
@@ -414,11 +475,13 @@ def review_scene(pid, draft, scene, catalog, root):
         except (OSError,ValueError):
             saved = {}
         contract = review_contract(scene)
-        if (saved.get('revision') in ACCEPTED_REVISIONS and saved.get('visual_key') == key
+        if (not saved.get('superseded_by') and saved.get('revision') in ACCEPTED_REVISIONS and saved.get('visual_key') == key
                 and _saved_review_contract(folder, saved, root) == contract):
             update(pid,'unity_quality',len(scene.shots),len(scene.shots),'Unity: dùng lại bố cục và diễn hoạt đã kiểm tra')
             studio.save_project(pid,unity_quality={'checked':len(scene.shots),'failed_shots':[],
                 'report':str(folder/'review.json'),'cached':True})
+            from .automatic_visual_review import quality_completed
+            quality_completed(pid)
             return scene
         layouts = layouts_from_scene(scene,catalog)
         studio.save_project(pid,planning_detail=f'Unity: kiểm tra hình dạng, tiếp xúc và hành động, lượt {attempt+1}')
@@ -426,6 +489,8 @@ def review_scene(pid, draft, scene, catalog, root):
         reviews = []
         policy_path = folder/'review-policy.json'
         prior_policy = json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.exists() else {}
+        recheck_id = recheck.get('id') if recheck.get('visual_key') == key else None
+        fresh_review = recheck_id and prior_policy.get('recheck') != recheck_id
         previous_path = folder/'review.json'
         if previous_path.exists():
             previous = UnityQualityReview.model_validate_json(previous_path.read_text(encoding='utf-8'))
@@ -433,7 +498,8 @@ def review_scene(pid, draft, scene, catalog, root):
                 raise ValueError('Saved Unity review does not match the scene shot indices')
             # A policy upgrade must inspect actual images, not reclassify prose
             # as though a fresh image review had taken place.
-            if prior_policy.get('revision') == REVISION and _saved_review_contract(folder, prior_policy, root) == contract:
+            if (not fresh_review and prior_policy.get('revision') == REVISION
+                    and _saved_review_contract(folder, prior_policy, root) == contract):
                 reviews = previous.shots
         for index, shot in ([] if reviews else enumerate(scene.shots)):
             checkpoint(pid)
@@ -441,6 +507,8 @@ def review_scene(pid, draft, scene, catalog, root):
             telemetry = _sheet(output,index,sheet)
             task = {'shot_index':index,'brief':plan.shots[index].model_dump(mode='json'),
                     'layout':layouts.shots[index].model_dump(mode='json'),'samples':telemetry}
+            if fresh_review and index in recheck.get('shots', []):
+                task['explicit_recheck'] = recheck_id
             shot_key = hashlib.sha256(json.dumps({'revision':REVISION,'task':task},sort_keys=True).encode()
                                       + sheet.read_bytes()).hexdigest()
             shot_cache = path/'unity-quality'/'shots'/f'{shot_key}.json'
@@ -475,20 +543,26 @@ def review_scene(pid, draft, scene, catalog, root):
         reviews = _human_reviews(folder,reviews,plan)
         report = UnityQualityReview(shots=reviews)
         write_json(folder/'review.json',report.model_dump(mode='json'))
-        write_json(policy_path,{'revision':REVISION,'policy':'relaxed_functional_visual_validation', 'contract':contract})
+        write_json(policy_path,{'revision':REVISION,'policy':'relaxed_functional_visual_validation',
+                                'contract':contract,'recheck':recheck_id})
         _store_presence(path,scene,root,plan,reviews)
         failed = [row.shot_index for row in reviews if row.issues]
         studio.save_project(pid,unity_quality={'checked':len(reviews),'failed_shots':failed,
             'report':str(folder/'review.json'),'attempt':attempt})
         if not failed:
             write_json(approved,{'revision':REVISION,'visual_key':key,'preview_job':output.name,'contract':contract})
+            from .automatic_visual_review import quality_completed
+            quality_completed(pid)
             if any(row.warnings for row in reviews):
                 scene.warnings = list(dict.fromkeys([*scene.warnings,
                     *(f'Cảnh {row.shot_index+1}: {warning}' for row in reviews for warning in row.warnings)]))[:30]
             return scene
         if attempt == final_attempt:
-            raise ValueError('Unity: hình ảnh hoặc hành động chưa đạt ở cảnh '+', '.join(str(i+1) for i in failed)
-                             + '. Đã giữ preview, nhận xét và checkpoint để sửa tiếp.')
+            raise UnityQualityBlocked('Unity: hình ảnh hoặc hành động chưa đạt ở cảnh '+', '.join(str(i+1) for i in failed)
+                             + '. ' + '; '.join(f'Cảnh {row.shot_index+1}: '+ ' '.join(row.issues)
+                                                for row in reviews if row.issues)
+                             + f' Báo cáo: {folder/"review.json"}. Đã giữ preview, nhận xét và checkpoint để sửa tiếp.',
+                             record=folder/'review.json')
         from .unity_framing import fit_static_orthographic
         corrected = []
         repair_errors = {}
@@ -511,7 +585,11 @@ def review_scene(pid, draft, scene, catalog, root):
                 continue
             studio.save_project(pid,planning_detail=f'Unity: chỉ sửa cảnh lỗi {i+1}/{len(scene.shots)}')
             layout = layouts.shots[i].model_copy(deep=True)
-            task = repair_task(plan.shots[i], layout, reviews[i].issues, catalog)
+            poses = [json.loads(file.read_text(encoding='utf-8'))
+                     for file in sorted((output/'review').glob(f'shot_{i+1:02d}_*.png.pose.json'))]
+            task = repair_task(plan.shots[i], layout, reviews[i].issues, catalog,
+                               samples=poses, warnings=reviews[i].warnings,
+                               history=repair_history.get(i, [])[-3:])
             images = [folder/f'shot-{i+1:02d}.jpg']
             stage = 'unity-quality-'+key[:12]+f'-{i+1:02d}'
 
@@ -524,17 +602,14 @@ def review_scene(pid, draft, scene, catalog, root):
 
             if attempt < attempts:
                 try:
-                    poses = [json.loads(file.read_text(encoding='utf-8'))
-                             for file in sorted((output/'review').glob(f'shot_{i+1:02d}_*.png.pose.json'))]
                     camera = fit_static_orthographic(layout.camera, poses, scene.width, scene.height)
                     if camera and camera != layout.camera:
-                        fixed = layout.model_copy(update={'camera': camera})
-                    else:
-                        def validate_patch(value):
-                            validate_layout(apply_shot_repair(layout, value, catalog))
-                        patch = call_planner(pid, draft, root, UnityShotRepair, task, REPAIR,
-                            stage+'-repair', validate_patch, images=images, attempts=2, timeout_seconds=planner_timeout())
-                        fixed = apply_shot_repair(layout, patch, catalog)
+                        task['framing_suggestion'] = camera.model_dump(mode='json')
+                    def validate_patch(value):
+                        validate_layout(apply_shot_repair(layout, value, catalog))
+                    patch = call_planner(pid, draft, root, UnityShotRepair, task, REPAIR,
+                        stage+'-repair', validate_patch, images=images, attempts=2, timeout_seconds=planner_timeout())
+                    fixed = apply_shot_repair(layout, patch, catalog)
                     validate_layout(fixed)
                 except ProcessPaused:
                     raise
@@ -557,10 +632,15 @@ def review_scene(pid, draft, scene, catalog, root):
         if repair_errors:
             write_json(folder/'repair-errors.json', repair_errors)
         if not corrected:
-            raise ValueError('Unity: chưa sửa được các cảnh còn lỗi. Đã giữ các cảnh đạt và preview. '
-                             + '; '.join(f'Cảnh {i+1}: {error}' for i, error in repair_errors.items()))
+            raise UnityQualityBlocked('Unity: chưa sửa được các cảnh còn lỗi. Đã giữ các cảnh đạt và preview. '
+                             + '; '.join(f'Cảnh {i+1}: {error}' for i, error in repair_errors.items()),
+                             record=folder/'review.json')
         repaired = UnityRepairs(shots=corrected)
         repaired_indices = [item.shot_index for item in corrected]
+        for item in corrected:
+            repair_history.setdefault(item.shot_index, []).append({
+                'visual_key':key, 'issues':reviews[item.shot_index].issues,
+                'repair':item.model_dump(mode='json',exclude_defaults=True)})
         scene = replace_failed(scene,layouts,repaired,repaired_indices,catalog,draft,root)
         write_json(folder/'continuation.json',{'source':key,'target':visual_key(scene,root),
             'failed':repaired_indices,'repairs':repaired.model_dump(mode='json'),'contract':contract})

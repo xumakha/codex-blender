@@ -11,6 +11,76 @@ from codex_blender.visual_validation import VisualReviewPending, inspect_frames
 
 
 class AutomaticVisualReviewTests(unittest.TestCase):
+    def blocked(self, name='scene-a'):
+        from codex_blender.unity_quality import UnityQualityBlocked
+        report=self.root/'projects'/self.pid/'unity-quality'/name/'review.json'
+        report.parent.mkdir(parents=True,exist_ok=True)
+        report.write_text('{"shots":[]}')
+        error=UnityQualityBlocked('Unity: hình ảnh hoặc hành động chưa đạt ở cảnh 1.',record=report)
+        studio.save_project(self.pid,state='error',error=str(error),unity_quality={
+            'failed_shots':[0],'report':str(report)})
+        return error
+
+    def test_critical_review_automatically_resumes_with_fresh_failed_evidence(self):
+        error=self.blocked()
+        self.assertTrue(automatic.schedule_if_pending(self.pid,error))
+        with patch.object(studio,'resume_process') as resume, \
+             patch('codex_blender.manual_visual_review.decide',side_effect=AssertionError('No approval handoff')):
+            self.fire()
+        resume.assert_called_once_with(self.pid)
+        project=studio.read_project(self.pid)
+        self.assertEqual(project['automatic_visual_review']['status'],'running')
+        self.assertEqual(project['unity_quality_recheck']['shots'],[0])
+        self.assertEqual(project['unity_quality_recheck']['visual_key'],'scene-a')
+
+    def test_critical_budget_survives_new_layouts_and_intervening_service_failure(self):
+        for attempt in range(1,len(automatic.DELAYS)+1):
+            error=self.blocked(f'scene-{attempt}')
+            automatic.schedule_if_pending(self.pid,error)
+            self.assertEqual(studio.read_project(self.pid)['automatic_visual_review']['attempt'],attempt)
+            with patch.object(studio,'resume_process'):self.fire()
+            studio.save_project(self.pid,state='error',error=str(self.error))
+            automatic.schedule_if_pending(self.pid,self.error)
+            with patch.object(studio,'resume_process'):self.fire()
+        automatic.schedule_if_pending(self.pid,self.blocked('another-layout'))
+        state=studio.read_project(self.pid)['automatic_visual_review']
+        self.assertEqual(state['status'],'unavailable')
+        self.assertEqual(state['attempt'],len(automatic.DELAYS))
+
+    def test_restore_rearms_interrupted_critical_recovery_without_consuming_budget(self):
+        automatic.schedule_if_pending(self.pid,self.blocked())
+        with patch.object(studio,'resume_process'):self.fire()
+        automatic.stop()
+        studio.save_project(self.pid,error='Interrupted by Studio restart')
+        automatic.restore()
+        project=studio.read_project(self.pid)
+        self.assertEqual(project['automatic_visual_review']['status'],'waiting')
+        self.assertEqual(project['unity_quality_recovery']['attempt'],1)
+        with patch.object(studio,'resume_process') as resume:self.fire()
+        resume.assert_called_once_with(self.pid)
+
+    def test_restore_recovers_legacy_critical_failure_without_manual_continue(self):
+        self.blocked()
+        automatic.restore()
+        state=studio.read_project(self.pid)['automatic_visual_review']
+        self.assertEqual(state['kind'],'unity_quality')
+        self.assertEqual(state['status'],'waiting')
+
+    def test_critical_pause_and_success_do_not_bypass_review_or_restart_work(self):
+        error=self.blocked()
+        studio.save_project(self.pid,pause_requested=True)
+        self.assertFalse(automatic.schedule_if_pending(self.pid,error))
+        studio.save_project(self.pid,pause_requested=False)
+        automatic.schedule_if_pending(self.pid,error)
+        automatic.quality_completed(self.pid)
+        self.assertEqual(studio.read_project(self.pid)['automatic_visual_review']['status'],'waiting')
+        studio.save_project(self.pid,unity_quality={'failed_shots':[]})
+        automatic.quality_completed(self.pid)
+        self.assertEqual(studio.read_project(self.pid)['automatic_visual_review']['status'],'completed')
+        self.assertEqual(studio.read_project(self.pid)['unity_quality_recovery']['attempt'],0)
+        with patch.object(studio,'resume_process') as resume:self.fire()
+        resume.assert_not_called()
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

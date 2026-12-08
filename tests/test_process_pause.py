@@ -13,6 +13,16 @@ from codex_blender.webapp import app
 
 
 class ProcessPauseTests(unittest.TestCase):
+    def test_explicit_quality_resume_requests_fresh_failed_shot_review(self):
+        studio.save_project(self.pid,state='error',error='Unity: hình ảnh hoặc hành động chưa đạt ở cảnh 1.',
+            unity_quality={'failed_shots':[0],'report':str(self.root/'unity-quality'/'scene-key'/'review.json')})
+        with patch.object(studio,'start_plan',return_value={}) as start:
+            studio.resume_process(self.pid)
+        value=studio.read_project(self.pid)['unity_quality_recheck']
+        self.assertEqual(value['shots'],[0])
+        self.assertEqual(value['visual_key'],'scene-key')
+        self.assertTrue(value['id'])
+        start.assert_called_once()
     def setUp(self):
         self.enterContext(patch('codex_blender.runtime_skills.context_for', return_value=''))
         self.temp=tempfile.TemporaryDirectory()

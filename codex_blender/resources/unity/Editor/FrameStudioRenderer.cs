@@ -34,7 +34,11 @@ namespace FrameStudio.Editor
         static double nextPoll, started;
         static bool busy;
 
-        static FrameStudioRenderer() { EditorApplication.update += Tick; }
+        static FrameStudioRenderer()
+        {
+            EditorApplication.update += Tick;
+            AssemblyReloadEvents.beforeAssemblyReload += () => Finish(false);
+        }
 
         static bool Inside(string path, string root)
         {
@@ -60,6 +64,24 @@ namespace FrameStudio.Editor
                         var candidateToken = (string)candidate["token"];
                         if (string.IsNullOrEmpty(candidateToken) || seen.Contains(candidateToken)) continue;
                         seen.Add(candidateToken);
+                        // Retained inbox entries can outlive deleted/temporary output folders.
+                        // Skip them without interrupting an active project's preview recovery.
+                        string candidateOutput = (string)candidate["output_directory"];
+                        if (string.IsNullOrEmpty(candidateOutput)
+                            || !File.Exists(Path.Combine(candidateOutput, "unity-scene.json"))) continue;
+                        if (File.Exists(Path.Combine(candidateOutput, ".cancelled"))) continue;
+                        string statusFile = Path.Combine(candidateOutput, "unity-status.json");
+                        if (File.Exists(statusFile))
+                        {
+                            try
+                            {
+                                var prior = JObject.Parse(File.ReadAllText(statusFile));
+                                if ((string)prior["token"] == candidateToken
+                                    && new[] { "completed", "failed", "cancelled" }.Contains((string)prior["state"])) continue;
+                            }
+                            catch (IOException) { continue; }
+                            catch (JsonException) { continue; }
+                        }
                         Begin(candidate);
                         break;
                     }
@@ -69,8 +91,8 @@ namespace FrameStudio.Editor
             catch (Exception exception)
             {
                 Debug.LogException(exception);
-                if (output != null) Status("failed", exception.ToString());
-                Finish();
+                try { if (output != null && Directory.Exists(output)) Status("failed", exception.ToString()); }
+                finally { Finish(); }
             }
             finally { busy = false; }
         }
@@ -225,6 +247,11 @@ namespace FrameStudio.Editor
             if (currentShot == index) return;
             if (scene.IsValid()) EditorSceneManager.CloseScene(scene, true);
             scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            // Other open scenes (including a preview interrupted by reload) must not
+            // contribute geometry or lights to this shot. Preserve the user's scenes.
+            ulong sceneMask = EditorSceneManager.CalculateAvailableSceneCullingMask();
+            if (sceneMask == 0) throw new InvalidOperationException("No isolated scene culling mask available");
+            EditorSceneManager.SetSceneCullingMask(scene, sceneMask);
             SceneManager.SetActiveScene(scene);
             currentShot = index;
             var shot = (JObject)packet["shots"][index];
@@ -233,6 +260,7 @@ namespace FrameStudio.Editor
             timeline.duration = (float)shot["duration"];
             timeline.cameraJson = shot["camera"].ToString(Formatting.None);
             var objects = new Dictionary<string, Transform>();
+            var importedRoots = new Dictionary<string, Transform>();
             foreach (JObject item in shot["objects"])
             {
                 string name = (string)item["name"];
@@ -251,6 +279,7 @@ namespace FrameStudio.Editor
                     if (item["import_root_name"]?.Type == JTokenType.String)
                         instance.name = (string)item["import_root_name"];
                     instance.transform.SetParent(wrapper, false);
+                    importedRoots[name] = instance.transform;
                     foreach (var animator in instance.GetComponentsInChildren<Animator>(true)) animator.enabled = false;
                     foreach (var animation in instance.GetComponentsInChildren<Animation>(true)) animation.enabled = false;
                     foreach (var skin in instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -291,7 +320,9 @@ namespace FrameStudio.Editor
             foreach (JObject track in (JArray)shot["node_tracks"] ?? new JArray())
             {
                 string objectName = (string)track["object"], node = (string)track["node"], rig = (string)track["rig"];
-                var target = Find(objects[objectName], node, rig);
+                // Node names belong to the imported assembly, never its placement wrapper.
+                // Both may share a name; binding the wrapper would overwrite root animation.
+                var target = Find(importedRoots[objectName], node, rig);
                 var binding = timeline.bindings.FirstOrDefault(b => b.target == target && b.delta);
                 if (binding == null)
                 {
@@ -316,6 +347,7 @@ namespace FrameStudio.Editor
             var cameraObject = new GameObject("Frame Studio Camera"); cameraObject.transform.SetParent(root.transform, false);
             var camera = cameraObject.AddComponent<Camera>();
             camera.enabled = false; camera.scene = scene;
+            camera.overrideSceneCullingMask = sceneMask;
             camera.aspect = (float)packet["width"] / (float)packet["height"];
             camera.nearClipPlane = .05f; camera.farClipPlane = 2000;
             camera.clearFlags = CameraClearFlags.SolidColor;
@@ -408,16 +440,16 @@ namespace FrameStudio.Editor
                 ["heartbeat_unix_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }.ToString());
         }
 
-        static void Finish()
+        static void Finish(bool refresh = true)
         {
             if (scene.IsValid()) EditorSceneManager.CloseScene(scene, true);
             if (previousScene.IsValid() && previousScene.isLoaded) SceneManager.SetActiveScene(previousScene);
             if (texture) { texture.Release(); UnityEngine.Object.DestroyImmediate(texture); }
             if (pixels) UnityEngine.Object.DestroyImmediate(pixels);
             request = null; packet = null; output = null; texture = null; pixels = null; timeline = null;
-            scene = default(Scene);
+            scene = default(Scene); previousScene = default(Scene);
             currentShot = -1;
-            AssetDatabase.Refresh();
+            if (refresh) AssetDatabase.Refresh();
         }
     }
 }

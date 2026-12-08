@@ -165,36 +165,33 @@ def ensure_idle(project):
 
 
 def delete_project(pid):
-    """Remove a project from Studio while retaining its checkpoints and render files."""
+    """Remove a project and its frame caches; retain assets, exports and checkpoints."""
+    from .project_cleanup import owned_jobs, shared_jobs, job_directory, run_cleanup
     with LOCK:
         source = project_path(pid).resolve()
         project_root = (DATA / 'projects').resolve()
         archive = (DATA / 'deleted-projects').resolve()
         target = archive / pid
-        if source.parent != project_root or archive.parent != DATA.resolve() or target.exists():
+        if source.parent != project_root or source.name != pid or archive.parent != DATA.resolve() or target.exists():
             raise ValueError('Không thể xóa dự án tại đường dẫn này')
         project = json.loads((source/'project.json').read_text(encoding='utf-8'))
-        job_ids = list(dict.fromkeys([*project.get('jobs',[]), *([project['current_job']] if project.get('current_job') else [])]))
+        candidates = owned_jobs(pid, project, source, OUTPUTS)
         # Imported render results can be referenced by more than one project.
-        shared_jobs = set()
-        for entry in project_root.glob('*/project.json'):
-            if entry.parent == source or (entry.parent/'.deleted').exists():
-                continue
-            try:
-                other = json.loads(entry.read_text(encoding='utf-8'))
-                shared_jobs.update(other.get('jobs',[]))
-                if other.get('current_job'):shared_jobs.add(other['current_job'])
-            except (OSError, ValueError):
-                continue
-        job_ids = [jid for jid in job_ids if jid not in shared_jobs]
+        shared = shared_jobs(project_root, excluding=pid)
+        job_ids = sorted(candidates-shared)
         # Hide and cancel first: background threads must never publish after deletion.
         (source/'.deleted').touch()
         for jid in job_ids:
             try:
-                (job_path(jid)/'.cancelled').touch()
+                folder = job_directory(OUTPUTS, jid)
+                if folder.is_dir():
+                    (folder/'.cancelled').touch()
             except (ValueError, OSError):
                 continue
         stop_project_processes(source, job_ids)
+        cleanup = {'project_id':pid,'pending_jobs':job_ids,'freed_bytes':0,
+                   'preserved_shared_jobs':sorted(candidates & shared),'status':'pending'}
+        write_json(source/'output-cleanup.json',cleanup)
         archive.mkdir(exist_ok=True)
         try:
             source.rename(target)
@@ -202,7 +199,9 @@ def delete_project(pid):
             # Windows may still hold a planner log open. The tombstone keeps the
             # project deleted and its files intact until those handles close.
             pass
-    return {'deleted': pid}
+        manifest = (target if target.exists() else source)/'output-cleanup.json'
+    cleanup = run_cleanup(manifest)
+    return {'deleted': pid,'cleanup':cleanup}
 
 
 def strict_schema(schema):
@@ -297,6 +296,15 @@ def start_plan(pid, auto_render=False, render_mode="video", asset_root=None):
 
 def resume_process(pid):
     project = read_project(pid)
+    quality = project.get('unity_quality') or {}
+    if (project['state'] == 'error' and quality.get('failed_shots')
+            and 'hình ảnh hoặc hành động chưa đạt' in str(project.get('error', ''))):
+        # An explicit retry rechecks failed evidence once; accepted shots retain
+        # their decisions. Automatic pending-service retries keep their checkpoint.
+        if (project.get('automatic_visual_review') or {}).get('kind') != 'unity_quality' or (
+                project.get('automatic_visual_review') or {}).get('status') != 'running':
+            save_project(pid, unity_quality_recheck={'id':uuid.uuid4().hex,
+                'visual_key':Path(quality['report']).parent.name,'shots':quality['failed_shots']})
     workflow_paused=project['state']=='paused' or (project['state']=='error' and project.get('pause_requested'))
     if workflow_paused:
         save_project(pid,state='error',pause_requested=False)

@@ -7,7 +7,8 @@ from pathlib import Path
 
 from pydantic import Field
 
-from .asset_context import catalog_batches, compact_model, select_models
+from .asset_context import catalog_batches, compact_model, select_models, model_index
+from .planner_input import input_bytes, task_json
 from .asset_preparation import (AssetPreparation, PreparedRequirement, POLICY_VERSION, PREPARE,
                                 check_models, fingerprint, validate_preparation, validate_requirement)
 from .jobs import write_json
@@ -17,6 +18,20 @@ from .progress import update as progress
 
 
 AUDIT_VERSION = 1
+RECIPE_RETRIEVAL_BYTES = 48_000
+
+
+class InventorySelection(Model):
+    paths: list[str] = Field(default_factory=list, max_length=24)
+
+
+SELECT = '''Select ONLY library paths relevant to the supplied prompt or unresolved requirements.
+This is a lightweight index, not complete geometry. All selected recipes are loaded locally for
+the next planning step; do not reproduce recipes or invent paths. Prefer finished compatible
+assemblies and rigs, then reusable component models. Include suitable basic parts when needed.
+Check recipe_summary: a shell/floor module may need additional enclosing parts. Select up to 24
+useful paths from this page, or [] if none are suitable. No code or tools. JSON only.
+'''
 
 
 class RequirementFix(Model):
@@ -82,6 +97,11 @@ dependencies may belong to other pages. The app searches remaining pages for unr
 AUDIT = '''Audit EVERY physical detail and action in the complete prompt against the retained
 inventory summaries. Return only additions for genuinely omitted requirements, issues for existing
 IDs with a concrete semantic defect (missing physical parts or articulation), and extra constraints.
+Check whether reused modules actually form the requested complete object. An exposed floor/shell
+module must not pass as a finished exterior merely because its catalog name sounds appropriate.
+Catalog recipe_summary is a search index, not a complete recipe or proof of completeness. For an
+addition requiring an omitted recipe, return its exact asset path in a missing adaptation brief;
+the app retrieves full recipes before geometry generation. Audit every requested physical detail.
 Do not return a full inventory. Do not rewrite compatible completed assets or cosmetic variants.
 Captions, camera, sound and negative instructions are constraints, not physical asset requirements.
 Missing geometry is allowed here: generation finishes before screenplay. Do not flag a valid missing
@@ -101,7 +121,8 @@ def _read(path):
 def _summary(row):
     return {key: row.get(key) for key in ('id', 'label', 'source', 'role', 'count', 'missing')} | {
         'required_links': row.get('required_links', []),
-        'components': [{key: obj.get(key) for key in ('name', 'kind', 'asset', 'parent', 'repeat')}
+        'components': [{key: obj.get(key) for key in ('name', 'kind', 'asset', 'parent', 'repeat',
+                       'location', 'rotation', 'scale', 'visible', 'asset_nodes') if obj.get(key) is not None}
                        for obj in row.get('objects', []) if isinstance(obj, dict)],
         'rigs': [{'name': rig.get('name'), 'root': rig.get('root'),
                   'bones': [bone.get('name') for bone in rig.get('bones', [])]}
@@ -285,6 +306,51 @@ class InventorySession:
                     if candidate and not self._error(candidate):
                         entry['value'] = candidate
         self.batch_errors = []
+
+    def large_catalog(self, models):
+        # Avoid an extra AI call for flat catalogs whose index saves little.
+        savings = sum(input_bytes(task_json(compact_model(model)))
+                      - input_bytes(task_json(model_index(model))) for model in models)
+        return savings > RECIPE_RETRIEVAL_BYTES
+
+    def retrieve(self, models, context):
+        """Read complete recipes only after semantic selection from a full index page."""
+        library = {model['path']:model for model in self.models}
+        models = [library.get(model['path'], model) for model in models]
+        if not self.large_catalog(models):
+            return [compact_model(model) for model in models]
+        by_path = {model['path']: model for model in models}
+        task = {**context, 'models': [model_index(model) for model in models]}
+        key = fingerprint({'revision': 1, 'task': task,
+                           'sources': [(p, fingerprint(m)) for p,m in by_path.items()]})
+        cache = self.folder/'inventory-retrieval'
+        cache.mkdir(exist_ok=True)
+        record = cache/(key+'.json')
+        def valid(value):
+            if len(value.paths) != len(set(value.paths)) or set(value.paths)-by_path.keys():
+                raise ValueError('Selection must use unique paths from this catalog page')
+        try:
+            selection = InventorySelection.model_validate_json(record.read_text(encoding='utf-8'))
+            valid(selection)
+        except (OSError, ValueError):
+            selection = self.planner(self.pid,self.draft,self.root,InventorySelection,task,SELECT,
+                                     'assets-select',valid,attempts=2)
+            valid(selection)
+            write_json(record,selection.model_dump(mode='json'))
+        # Dependencies are data, not another AI search. Preserve complete rigs/recipes.
+        selected = {path:by_path[path] for path in selection.paths}
+        pending = list(selected.values())
+        while pending:
+            for obj in pending.pop().get('prepared_assembly', {}).get('objects', []):
+                path = obj.get('asset')
+                if path in library and path not in selected:
+                    selected[path] = library[path]
+                    pending.append(library[path])
+        return [compact_model(model) for model in selected.values()]
+
+    def search_pages(self, models, context):
+        values = [model_index(model) for model in models] if self.large_catalog(models) else models
+        return catalog_batches(values,context)
 
     def _add(self, rows):
         if not isinstance(rows, list):
@@ -574,7 +640,7 @@ class InventorySession:
                        'unresolved_requirements': pending,
                        'retained_requirements': [_summary(entry['value']) for entry in self.parts()[0]
                                                  if entry['token'] not in tokens]}
-            models = catalog_batches(remaining_models, context)[0]
+            models = self.search_pages(remaining_models, context)[0]
             remaining_models = remaining_models[len(models):]
             key = fingerprint(models)
             paths = {model['path'] for model in models}
@@ -582,7 +648,15 @@ class InventorySession:
             pending = [item for item in pending if item['token'] not in done]
             if not pending:
                 continue
-            self.repair_batch(pending, expanded=True, models=models)
+            chosen = self.retrieve(models, context)
+            if chosen:
+                for batch in catalog_batches(chosen, context):
+                    active = {entry['token']:entry['value'] for entry in self.parts()[0] if entry['value'].get('missing')}
+                    current = [{**item,'requirement':active[item['token']],
+                                'error':active[item['token']]['missing']}
+                               for item in pending if item['token'] in active]
+                    if current:
+                        self.repair_batch(current, expanded=True, models=batch)
             search = self.state['expanded_search']
             search['pages'][key] = sorted(done | {item['token'] for item in pending})
             search['paths'][key] = sorted(paths)
@@ -609,7 +683,7 @@ class InventorySession:
                 task['repair_feedback'] = {'repair_attempt': attempt, 'error': '; '.join(self.batch_errors)[:20000]}
             # Repairs use relevant candidates; a later expanded lookup visits
             # every library page if geometry remains unresolved.
-            task['models'] = candidates if expanded else catalog_batches(candidates, task)[0]
+            task['models'] = candidates if expanded else catalog_batches(self.retrieve(candidates, task), task)[0]
             self.batch_errors = []
             self.applied = set()
             captured = False
@@ -673,14 +747,14 @@ class InventorySession:
             context = {'prompt': self.draft.prompt, 'retained_requirements': [_summary(row.model_dump(mode='json'))
                        for row in inventory.requirements], 'constraints': inventory.constraints,
                        'asset_policy': POLICY_VERSION}
-            models = catalog_batches(remaining_models, context)[0]
+            models = self.search_pages(remaining_models, context)[0]
             remaining_models = remaining_models[len(models):]
             key = fingerprint(models)
             if key not in self.state['audit_pages']:
                 self.audit_batch(models, key)
         # An addition found on one page may already exist on a different page.
         # Finish its library lookup before asking generation to create geometry.
-        if len(self.state['audit_pages']) > 1:
+        if self.state.get('audit_lookup_tokens'):
             tokens = set(self.state.get('audit_lookup_tokens', []))
             pending = [{'token': entry['token'], 'requirement': entry['value'],
                         'error': entry['value']['missing']}
@@ -763,7 +837,8 @@ class InventorySession:
             if not messages:
                 self.state['audit_pages'].append(page_key)
                 checked = set(self.state.get('audit_checked_models', []))
-                checked.update(fingerprint(model) for model in models)
+                library = {model['path']:model for model in self.models}
+                checked.update(fingerprint(compact_model(library[model['path']])) for model in models)
                 self.state['audit_checked_models'] = sorted(checked)
             captured = True
             self.save()
@@ -787,8 +862,13 @@ class InventorySession:
     def run(self):
         self.save()
         if not self.state['entries']:
-            candidates = select_models(self.models, self.draft.prompt)
             task = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION}
+            if self.large_catalog(self.models):
+                candidates = []
+                for page in self.search_pages(self.models, task):
+                    candidates.extend(self.retrieve(page, task))
+            else:
+                candidates = select_models(self.models, self.draft.prompt)
             candidates = catalog_batches(candidates, task)[0]
             try:
                 result = self.planner(self.pid, self.draft, self.root, AssetPreparation,

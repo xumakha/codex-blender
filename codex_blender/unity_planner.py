@@ -102,6 +102,9 @@ Coordinates and camera vectors remain Blender Z-up meters, front -Y. Locations/r
 are world transforms of the reusable assembly root. Positive scales only. Camera looks at target.
 Inspect actual assembly bounds: some environments are broad and others are table-sized. Place models
 to establish contact rather than float or overlap. Camera must frame the intended subject at every key;
+The placement origin is NOT necessarily at the geometry center or feet. Assembly local bounds may be
+offset far from zero. For local anchor p, world=location+R*(scale*p); subtract that rotated offset
+from the desired world anchor when placing or turning a model. Preserve authored pivots and assets.
 portrait output needs extra horizontal room. Camera motion should be slow and readable. auto_fit=false.
 Node tracks address placement.name with object, one exact supplied part node or bone with node, and
 rig=null for part nodes, or the exact supplied rig name for bones. Existing pivots are preserved.
@@ -119,6 +122,10 @@ Keep transitions and gestures simple but explicit. Use part visibility to select
 Labels face the camera automatically; include exact final wording from the storyboard, only at the end.
 Do not rewrite narration, audio, timing, assets or shot order. Do not invent per-topic rules in code.
 Light energy is mapped to Unity intensity; use readable warm soft lighting even in night scenes.
+The first light is directional, aimed from location at the world origin, and casts shadows.
+Remaining lights are point lights without shadows (range 60); intensity=clamp(energy/1200,0.05,8).
+All lights are constant: showing a lamp mesh does not illuminate the room. Stage contrast using
+actual light placement and visible prepared parts. Do not promise unsupported light animation.
 Use supplied spatial node bounds/pivots and rig head/tail data for staging and contacts. Each
 asset's support_surfaces lists measured upward planar face candidates (z, area, xy_bounds),
 not semantic labels: pick the usable seat/table/floor surface from geometry and purpose instead

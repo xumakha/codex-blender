@@ -90,7 +90,7 @@ def bootstrap(request):
         command, error = None, str(exc)
     return JSONResponse({"application": "frame-studio", "server_revision": SERVER_REVISION, "settings": library.settings(), "assets": library.catalog(), "projects": studio.projects(),
                          "voices": voice_options(), "blender_ready": bool(command), "blender_error": error,
-                         "codex_available": codex_available, "capabilities": ["delete_project", "shutdown_server", "named_video_downloads"]})
+                         "codex_available": codex_available, "capabilities": ["delete_project", "delete_project_frames", "shutdown_server", "named_video_downloads"]})
 
 
 async def shutdown_server(request):
@@ -387,10 +387,13 @@ async def lifespan(app):
             studio.save_project(p.parent.name, state="error", interrupted_stage=data['state'], error="Tác vụ đã bị ngắt khi đóng app. Tiến trình đã lưu; bấm Tiếp tục để xử lý phần còn lại.", **extra)
     from .automatic_visual_review import restore, stop
     restore()
+    from . import project_cleanup
+    project_cleanup.restore()
     try:
         yield
     finally:
         stop()
+        project_cleanup.stop()
 
 
 async def visual_reviews(request):
@@ -401,8 +404,13 @@ async def visual_reviews(request):
     body=await request.json()
     if type(body.get('approve')) is not bool:
         raise ValueError('Quyết định duyệt phải là true hoặc false')
-    return JSONResponse(await run_in_threadpool(decide,project,assets_dir(),
-        body.get('record',''),body['approve'],str(body.get('note',''))))
+    result=await run_in_threadpool(decide,project,assets_dir(),
+        body.get('record',''),body['approve'],str(body.get('note','')))
+    state=studio.read_project(request.path_params['pid'])
+    if state['state']=='error' and not state.get('pause_requested'):
+        await run_in_threadpool(studio.resume_process,request.path_params['pid'])
+        result['resumed']=True
+    return JSONResponse(result)
 
 
 async def visual_review_image(request):

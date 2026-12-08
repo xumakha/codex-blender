@@ -52,6 +52,9 @@ constraints, NEVER in requirements. Each requirement must have nonempty objects 
 explanation, never both empty. A camera hold, silent audio or absence of a character is not an asset.
 For each requirement choose only semantically suitable models. A mechanics video needs its mechanisms,
 relevant workshop setting/tools and requested people; it does not need unrelated furniture, emoji or trees.
+Verify completeness from geometry and component recipes, not the asset name or category. A floor,
+shell or cutaway module is only part of a finished structure. Assemble its missing enclosing parts
+when a complete exterior is requested; keep openings only where the requested view/action needs them.
 All models are available automatically, including models near the END of the list. Old UI preferences
 do not restrict selection. Preserve original asset geometry, materials and proportions.
 Prepare each requirement as a concrete reusable assembly using objects with kind=model and exact catalog

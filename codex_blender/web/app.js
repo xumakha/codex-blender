@@ -92,21 +92,23 @@ async function newProject(template, title){
 function busy(){ const p=S.project;return p&&(p.automatic_visual_review?.status==='waiting'||['planning','preparing_audio','exporting','paused'].includes(p.state)||['queued','rendering','encoding','pausing','paused'].includes(p.job?.state)); }
 const deleteUpdateMessage='Server đang chạy bản cũ. Khi tác vụ kết thúc, chạy lại start-studio.cmd rồi tải lại trang để dùng nút Xóa.';
 function renderRecent(){
-  const canDelete=S.capabilities?.includes('delete_project');
+  const canDelete=S.capabilities?.includes('delete_project_frames');
   $('recent-projects').innerHTML=(S.projects.map(p=>`<div class="recent-project-row"><button data-project="${p.id}" class="${p.id===S.project?.id?'active':''}" title="${esc(p.title)}">${esc(p.title)}</button><button class="delete-project" data-delete-project="${p.id}" aria-label="Xóa dự án ${esc(p.title)}" title="${canDelete?'Xóa dự án':esc(deleteUpdateMessage)}" ${canDelete?'':'disabled'}>Xóa</button></div>`).join('')||'<p class="helper" style="padding:0 14px">Chưa có dự án</p>')+(!canDelete?`<p class="helper" style="padding:0 14px">${esc(deleteUpdateMessage)}</p>`:'');
 }
 async function deleteProject(id){
-  if(!S.capabilities?.includes('delete_project'))throw new Error(deleteUpdateMessage);
+  if(!S.capabilities?.includes('delete_project_frames'))throw new Error(deleteUpdateMessage);
   const project=S.projects.find(p=>p.id===id);if(!project)return;
-  if(!window.confirm(`Xóa dự án “${project.title}”? Tác vụ đang chạy của dự án này sẽ bị dừng. Dữ liệu đã lưu vẫn được giữ dự phòng.`))return;
-  await api(`/api/projects/${id}`,{method:'DELETE'});
+  if(!window.confirm(`Xóa dự án “${project.title}”? Tác vụ đang chạy sẽ bị dừng; frame và ảnh duyệt trong outputs sẽ được xóa. Video MP4 đã xuất và thư viện assets vẫn được giữ.`))return;
+  const result=await api(`/api/projects/${id}`,{method:'DELETE'});
   S.projects=await api('/api/projects');
   if(S.project?.id===id){
     S.project=null;S.dirty=false;
     localStorage.removeItem('frame-project');
     if(S.projects.length)await openProject(S.projects[0].id);else await newProject();
   }
-  renderRecent();toast('Đã xóa dự án');
+  const freed=result.cleanup?.freed_bytes||0;
+  const amount=freed>=1024**3?`${(freed/1024**3).toFixed(2)} GB`:`${(freed/1024**2).toFixed(1)} MB`;
+  renderRecent();toast(`Đã xóa dự án, giải phóng ${amount}.${result.cleanup?.pending_jobs?.length?' Một số thư mục chưa dọn được; hệ thống sẽ tự thử lại.':''}`);
 }
 function showTab(tab){ S.tab=tab;for(const node of document.querySelectorAll('[data-tab]')){const on=node.dataset.tab===tab;node.classList.toggle('active',on);node.setAttribute('aria-selected',on);}for(const t of ['script','audio','output'])$(`tab-${t}`).hidden=t!==tab; }
 function showPage(page){

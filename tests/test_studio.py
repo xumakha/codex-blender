@@ -72,7 +72,7 @@ class StudioTests(unittest.TestCase):
         (path/'checkpoint.json').write_text('saved progress')
         response=self.client.delete('/api/projects/'+first['id'])
         self.assertEqual(response.status_code,200,response.text)
-        self.assertEqual(response.json(),{'deleted':first['id']})
+        self.assertEqual(response.json()['deleted'],first['id'])
         self.assertEqual([p['id'] for p in self.client.get('/api/projects').json()],[other['id']])
         self.assertFalse(path.exists())
         self.assertEqual((self.data/'deleted-projects'/first['id']/'checkpoint.json').read_text(),'saved progress')
