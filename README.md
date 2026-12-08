@@ -303,6 +303,11 @@ Unity chờ tối đa 180 giây mặc định, cấu hình qua `CODEX_UNITY_QUAL
 nếu `CODEX_PLANNER_TIMEOUT_SECONDS` ngắn hơn thì dùng giới hạn ngắn hơn. Timeout vẫn
 giữ kết quả đã hoàn thành để tiếp tục, không bỏ qua kiểm tra ảnh thật sau khi sửa.
 
+Mỗi lượt gọi AI có giới hạn mặc định 180 giây, bao gồm kiểm kê, tạo asset và lập cảnh.
+Có thể đặt `CODEX_PLANNER_TIMEOUT_SECONDS` để thay đổi; giới hạn riêng của từng bước
+vẫn áp dụng nếu ngắn hơn. Khi hết giờ, tool dừng cả CLI con của đúng lượt gọi đó,
+giữ checkpoint và áp dụng cơ chế thử lại/chuyển model hiện có của bước tương ứng.
+
 Chỉ bổ sung metadata không gian cho assembly cũ còn thiếu; không xuất lại GLB đã
 hoàn thành. Đổi âm lượng không làm mất kết quả kiểm tra hình ảnh. Đổi camera, pose,
 thời gian hoặc nội dung model/font sẽ kiểm tra lại. Dự án Blender đã lưu và lựa

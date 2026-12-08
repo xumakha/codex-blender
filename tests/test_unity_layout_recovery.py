@@ -52,6 +52,7 @@ class UnityLayoutRecoveryTests(unittest.TestCase):
 
     def repair(self, pid, draft, root, schema, task, instructions, stage, validate, **options):
         self.assertIs(schema, planner.UnityLayout)
+        self.assertEqual(options['timeout_seconds'],180)
         self.assertEqual(set(task['assemblies']), {'hero', 'potatoes'})
         self.assertIn('potatoes', task['validation_error'])
         result = schema.model_validate(task['previous_layout'])

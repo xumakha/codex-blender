@@ -53,6 +53,14 @@ class PlannerCallsTests(unittest.TestCase):
         self.assertEqual(project['planner_usage']['output_tokens'], 200)
         self.assertFalse(project['planner_current']['active'])
 
+    def test_default_timeout_limits_each_ai_call_to_three_minutes(self):
+        environment = {key:value for key,value in director.os.environ.items()
+                       if key != 'CODEX_PLANNER_TIMEOUT_SECONDS'}
+        with patch.dict(director.os.environ,environment,clear=True), \
+             patch.object(director.subprocess,'run',side_effect=self.successful) as run:
+            self.call(timeout_seconds=600)
+        self.assertEqual(run.call_args.kwargs['timeout'],180)
+
     def test_invalid_output_escalates_model_on_the_same_stage(self):
         checked = 0
         def valid(design):

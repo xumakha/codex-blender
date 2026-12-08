@@ -385,7 +385,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
         task = compact_scene_context(task)
     task_json = encode_task(task)
     try:
-        timeout = int(os.environ.get('CODEX_PLANNER_TIMEOUT_SECONDS', '1800'))
+        timeout = int(os.environ.get('CODEX_PLANNER_TIMEOUT_SECONDS', '180'))
         if timeout <= 0:
             raise ValueError()
     except ValueError:

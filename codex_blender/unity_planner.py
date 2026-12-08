@@ -329,7 +329,7 @@ def repair_cached_layouts(pid, draft, root, plan, catalog, layouts, task, planne
                 'using the existing assemblies. Preserve working placements, motion, labels and '
                 'action bindings wherever possible. Other shots are retained by the app.',
                 f'unity-layout-shot-{index+1:02d}-repair', validators[index], images=[],
-                attempts=1+(draft.max_repair_attempts if draft.auto_repair else 0))
+                attempts=1+(draft.max_repair_attempts if draft.auto_repair else 0), timeout_seconds=180)
             validators[index](fixed)
         except ValueError as exc:
             errors[index] = str(exc)

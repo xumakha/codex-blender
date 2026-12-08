@@ -5,11 +5,42 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
+import psutil
 
-from codex_blender.planner_process import capacity_diagnostic, rate_limit_diagnostic, run_planner, startup_access_denied
+from codex_blender.planner_process import capacity_diagnostic, rate_limit_diagnostic, run_planner, startup_access_denied, stop_planner_call
 
 
 class PlannerProcessTests(unittest.TestCase):
+    def test_timeout_stops_orphaned_native_cli_and_preserves_the_timeout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);result=root/'result.json';log_path=root/'log';pidfile=root/'child.pid'
+            script=('import subprocess,sys,time,pathlib;'
+                    'child=subprocess.Popen([sys.executable,"-c","import time;time.sleep(20)","-o",sys.argv[1]]);'
+                    'pathlib.Path(sys.argv[2]).write_text(str(child.pid));time.sleep(20)')
+            with log_path.open('w') as log:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    run_planner([sys.executable,'-c',script,str(result),str(pidfile)],
+                        log_path=log_path,offset=0,result=result,stdout=log,stderr=log,timeout=1)
+            self.assertTrue(pidfile.exists())
+            try:
+                child=psutil.Process(int(pidfile.read_text()))
+                psutil.wait_procs([child],timeout=2)
+                self.assertTrue(not child.is_running() or child.status()==psutil.STATUS_ZOMBIE)
+            except psutil.NoSuchProcess:
+                pass
+
+    def test_output_path_match_does_not_stop_unrelated_calls(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result=Path(temporary)/'result.json'
+            matching=Mock();matching.cmdline.return_value=['codex','-o',str(result)]
+            matching.children.return_value=[]
+            unrelated=Mock();unrelated.cmdline.return_value=['codex','-o',str(result.with_name('other.json'))]
+            with patch('codex_blender.planner_process.psutil.process_iter',return_value=[matching,unrelated]):
+                self.assertTrue(stop_planner_call(result))
+            matching.terminate.assert_called_once()
+            unrelated.terminate.assert_not_called()
+
     def test_startup_access_denied_ignores_nonfatal_warnings_and_model_prose(self):
         error='Error: failed to initialize in-process app-server client: Access is denied. (os error 5)'
         self.assertTrue(startup_access_denied(error))

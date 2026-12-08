@@ -49,10 +49,10 @@ def has_planner_output(result):
 
 
 def stop_planner_call(result):
-    """Stop only descendants identified by this call's unique -o output path."""
+    """Stop only processes identified by this call's unique -o output path."""
     expected = str(Path(result).resolve()).casefold()
     stopped = False
-    for process in psutil.Process().children(recursive=True):
+    for process in psutil.process_iter():
         try:
             args = process.cmdline()
             matches = any(arg == '-o' and i + 1 < len(args)
@@ -67,7 +67,7 @@ def stop_planner_call(result):
                     pass
             process.terminate()
             stopped = True
-        except psutil.NoSuchProcess:
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     return stopped
 
@@ -92,6 +92,12 @@ def run_planner(command, *, log_path, offset, result, **kwargs):
     watcher.start()
     try:
         return subprocess.run(command, **kwargs)
+    except subprocess.TimeoutExpired:
+        # On Windows subprocess.run can kill the Node launcher while its native
+        # Codex child continues running. Match this call's unique output path so
+        # an orphan cannot survive the time limit or overlap the next retry.
+        stop_planner_call(result)
+        raise
     finally:
         done.set()
         watcher.join(timeout=1)
