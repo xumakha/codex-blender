@@ -1,7 +1,7 @@
 {
   "id": "visual-storytelling",
-  "version": 1,
-  "description": "Narration to visible cause, action and result",
+  "version": 2,
+  "description": "Narration to visible cause, action and result; hook, gradual reveal, no outro",
   "references": [
     "validation.md"
   ]

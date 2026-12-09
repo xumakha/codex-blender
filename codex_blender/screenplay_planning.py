@@ -123,6 +123,12 @@ SCENES = '''Write ONLY the requested scene briefs, using their exact scene_id. D
 scenes or the outline. Preserve all requested visual actions, quantities and semantic relationships.
 Return short readable staging, camera intent and actions describing only visible physical movement.
 Use actions=[] for an explicitly static scene. Do not list captions, camera holds or silence as actions.
+Camera intent names a purposeful shot (wide, medium, close-up, top-down, side, cutaway, low angle or
+reveal) and changes only when new information appears. The first scene opens on a compelling subject
+or action, not an empty environment. When the story builds to an invention or result, reveal it
+gradually and show it complete only in the final scene from its best angle. When writing narration,
+name the invention only in the last line. No ending text, title card, end screen or outro scene
+unless the prompt explicitly asks for one.
 No object geometry, asset paths, absolute timestamps or repeated global metadata.
 Prepared mode: include exactly the outline requirement_ids as elements; list only separately bindable
 parts actually required by the action. The app resolves IDs, labels, source, count, rig and model paths.

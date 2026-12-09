@@ -106,6 +106,12 @@ The placement origin is NOT necessarily at the geometry center or feet. Assembly
 offset far from zero. For local anchor p, world=location+R*(scale*p); subtract that rotated offset
 from the desired world anchor when placing or turning a model. Preserve authored pivots and assets.
 portrait output needs extra horizontal room. Camera motion should be slow and readable. auto_fit=false.
+Choose each camera for the shot's purpose: wide to introduce space, medium for story, close-up for
+emotion/detail, top-down for layout, side for motion, low angle for scale; isometric is optional.
+Frame the relevant subjects' bounds, not the whole scene, large enough to read on a phone. Keep
+explanatory cameras static; move only with a story purpose, eased, with no continuous orbit, shake or
+repeated zoom. Keep screen direction consistent and cut rather than travel between unrelated views.
+Prefer moderate lenses (or orthographic for diagrams) over distorting wide angles.
 Node tracks address placement.name with object, one exact supplied part node or bone with node, and
 rig=null for part nodes, or the exact supplied rig name for bones. Existing pivots are preserved.
 Node rotation keys are DELTA EULER degrees around that node's REST LOCAL axes. Node location keys are
@@ -141,7 +147,8 @@ Use existing terrain/floor assemblies as support when a physical setting needs t
 human scale from actual actor and prop bounds. No floating furniture or disconnected diagrams
 unless that presentation was explicitly requested. Frame machinery large enough to read, with
 moving parts visible and stationary parts stationary. Final titles must remain legible in frame.
-Avoid unnecessary decorative effects. Keep the JSON compact: empty keyframes on static placements,
+Never add ending titles, title cards or outro shots the storyboard does not request.
+Avoid unnecessary decorative effects and motion that serves neither the story nor the explanation. Keep the JSON compact: empty keyframes on static placements,
 only named nodes that move get tracks, and no redundant full rig/component definitions.
 '''
 

@@ -35,6 +35,15 @@
 - Review actual Unity frames at multiple times before full video output. Check framing, scale, supporting
   surfaces, sitting/feet/hand/prop contact, physical pivots and readable action timing. Use authored part bounds
   and rig geometry, not guessed topic rules. Repair failed shots only, recheck them, and retain approved work.
+- Smart animation, not complex animation: choose the simplest method that yields the required rendered
+  result. Every motion serves the story or explanation, with a clear start and end. Use keyframes,
+  parenting, curves, shape keys or state changes before simulation; detail only what cameras see; never
+  degrade the main subject to save cost. Preview at low resolution before the full render.
+- Direct cameras per shot purpose (wide, medium, close-up, top-down, side, cutaway, low angle, reveal),
+  framed on the relevant subject bounds with caption/social safe areas. Keep explanatory cameras still;
+  move only with purpose and easing. Open with a compelling subject in the first three seconds, reveal
+  inventions gradually, name them only in the final line we write, and add no title card or outro unless
+  requested. Runtime guidance lives in `codex_blender/skills/` and the planner prompts.
 - Keep quality reports and pause/resume checkpoints. Do not publish a video with unresolved critical visual
   issues or claim that sampled stills prove continuous collision-free animation.
 - Automatically resume visual review and repair failed shots from retained checkpoints. Do not require

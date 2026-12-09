@@ -1,7 +1,7 @@
 {
   "id": "animation-simplification",
-  "version": 1,
-  "description": "Stable explanatory alternatives to expensive simulation",
+  "version": 2,
+  "description": "Simplest render-judged animation; cheap alternatives to simulation and decoration",
   "references": [
     "validation.md"
   ]

@@ -1,7 +1,7 @@
 {
   "id": "camera-direction",
-  "version": 2,
-  "description": "Subject and motion envelope framing rather than whole-scene bounds",
+  "version": 3,
+  "description": "Purposeful shot choice, restrained camera movement and subject-envelope framing",
   "references": [
     "validation.md"
   ]
