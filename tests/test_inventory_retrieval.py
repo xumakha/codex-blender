@@ -147,8 +147,15 @@ class InventoryRetrievalTests(unittest.TestCase):
                 self.assertEqual({m['path'] for m in task['models']}, {m['path'] for m in self.models})
                 return {'paths': [chosen['path']]}
             if stage == 'assets':
-                recipes = [m for m in task['models'] if 'prepared_assembly' in m]
-                self.assertEqual(recipes, [compact_model(chosen)])
+                # Selected assemblies are referenced, not transcribed: the planner
+                # sees every part/bone name, the app hydrates the full recipe.
+                from codex_blender.inventory_recipes import RecipeAssetPreparation
+                self.assertIs(schema, RecipeAssetPreparation)
+                self.assertFalse([m for m in task['models'] if 'prepared_assembly' in m])
+                recipes = [m for m in task['models'] if 'recipe_summary' in m]
+                self.assertEqual([m['path'] for m in recipes], [chosen['path']])
+                self.assertEqual(recipes[0]['recipe_summary']['parts'],
+                                 [o['name'] for o in chosen['prepared_assembly']['objects']])
                 return {'requirements': [self.fixture.good], 'constraints': []}
             self.assertEqual(stage, 'assets-audit')
             return self.fixture.empty_audit()

@@ -221,9 +221,23 @@ def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False, geomet
         check_models(objects, {model['path'] for model in models}, root)
     except ValueError:
         return
-    current = {obj['name']: obj for obj in fixed['objects']}
+    def normalized(obj):
+        # Compare effective values: omitted defaults equal explicit ones, and
+        # inert fields are ignored. An empty has no material; a model keeps its
+        # GLB material (recolor is its override). Otherwise the strict schema
+        # forces the planner to restate a hidden default (e.g. an empty's color)
+        # and every count repair is rejected for a field with no visual effect.
+        try:
+            value = Object.model_validate(obj).model_dump(mode='json')
+        except (ValueError, TypeError):
+            return obj
+        inert = {'model': {'color'}, 'empty': {'color', 'metallic', 'roughness', 'recolor',
+                                               'transmission', 'bevel'}}.get(value['kind'], set())
+        return {key: item for key, item in value.items() if key not in inert}
+    current = {obj['name']: normalized(obj) for obj in fixed['objects']}
     for obj in objects:
-        previous = obj.model_dump(mode='json')
+        raw_previous = obj.model_dump(mode='json')
+        previous = normalized(raw_previous)
         replacement = current.get(obj.name)
         changed = {key for key, value in previous.items() if key != 'repeat'
                    and (replacement is None or replacement.get(key) != value)}
@@ -233,7 +247,7 @@ def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False, geomet
             continue
         if changed == {'asset_nodes'} and old.get('missing') and obj.kind == 'model':
             from .inventory_geometry import preserves_node_partition
-            if preserves_node_partition(previous, fixed['objects'], root):
+            if preserves_node_partition(raw_previous, fixed['objects'], root):
                 continue
         if replacement is None or changed:
             fields = ', '.join(sorted(changed)) if replacement is not None else 'missing object'
@@ -309,8 +323,18 @@ class InventorySession:
 
     def large_catalog(self, models):
         # Avoid an extra AI call for flat catalogs whose index saves little.
-        savings = sum(input_bytes(task_json(compact_model(model)))
-                      - input_bytes(task_json(model_index(model))) for model in models)
+        # run()/retrieve() ask about the same model dicts repeatedly; encoding a
+        # large recipe twice per model on each question was the dominant cost.
+        # Keyed by object identity (the dict is retained, so ids are not reused)
+        # because a compact and a full dict may share one path.
+        cache = self.__dict__.setdefault('_index_savings', {})
+        savings = 0
+        for model in models:
+            hit = cache.get(id(model))
+            if hit is None or hit[0] is not model:
+                hit = cache[id(model)] = (model, input_bytes(task_json(compact_model(model)))
+                                          - input_bytes(task_json(model_index(model))))
+            savings += hit[1]
         return savings > RECIPE_RETRIEVAL_BYTES
 
     def retrieve(self, models, context):
@@ -869,14 +893,34 @@ class InventorySession:
                     candidates.extend(self.retrieve(page, task))
             else:
                 candidates = select_models(self.models, self.draft.prompt)
+            schema, instructions = AssetPreparation, PREPARE
+            capture = self.capture_full
+            def preparation(value):
+                return value
+            # Recipe references cost no extra AI call here; they only spare the
+            # planner from re-emitting every part/rig of an existing assembly.
+            # Decide on that OUTPUT cost: a dozen assemblies (~110 parts) saved
+            # little input yet timed out two models while being transcribed.
+            if any(isinstance(model.get('prepared_assembly'), dict)
+                   and model['prepared_assembly'].get('objects') for model in candidates):
+                from .inventory_recipes import (RecipeAssetPreparation, RECIPE_PREPARE,
+                    recipe_catalog, hydrate_inventory, prepared_inventory)
+                schema = RecipeAssetPreparation
+                instructions += RECIPE_PREPARE
+                candidates = recipe_catalog(candidates)
+                def capture(raw):
+                    self.capture_full(json.dumps(hydrate_inventory(
+                        json.loads(raw), self.models, retain_invalid=True), ensure_ascii=False))
+                def preparation(value):
+                    return prepared_inventory(value, self.models)
             candidates = catalog_batches(candidates, task)[0]
             try:
-                result = self.planner(self.pid, self.draft, self.root, AssetPreparation,
+                result = self.planner(self.pid, self.draft, self.root, schema,
                     {**task, 'models': candidates},
-                    PREPARE, 'assets', lambda value: validate_preparation(
-                        value, self.models, self.draft.prompt, self.root), attempts=1, on_response=self.capture_full)
+                    instructions, 'assets', lambda value: validate_preparation(
+                        preparation(value), self.models, self.draft.prompt, self.root), attempts=1, on_response=capture)
                 if not self.state['entries']:
-                    self.capture_full(result.model_dump_json())
+                    capture(result.model_dump_json())
             except ValueError:
                 if not self.state['entries']:
                     raise

@@ -1,5 +1,9 @@
 # Frame Studio — runtime Blender intelligence
 
+Bổ sung 09/12/2026: [học từ t04 và tối ưu context/motion](T04_LEARNING.md).
+Benchmark offline trên video 7 cảnh: task dàn ý giảm 82,63% byte, JSON motion giảm
+37,10% byte và khôi phục layout chính xác. Đây chưa phải số đo tiết kiệm token A/B.
+
 Ngày kiểm tra: 03/12/2026. Đã triển khai vào source hiện tại, không cài một gói development skill rồi coi đó là nâng cấp runtime.
 
 **Kết quả:** 536 unittest đạt; kiểm thử Blender 5.3.0 thực tế; 10 mô tả tự nhiên đi qua planner → geometry → render → vision. Ban đầu vision chặn 5/10 ca. Sau sửa cục bộ tối đa hai lượt, 9/10 ca không còn lỗi chặn trong ảnh mẫu. Xe đạp còn lỗi tay quay/bàn đạp, được giữ trạng thái lỗi. Đây không phải chứng nhận mọi video hoặc mọi khung hình đều đúng.

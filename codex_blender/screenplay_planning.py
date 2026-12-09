@@ -15,9 +15,10 @@ from .models import (Model, VideoPlan, ShotBrief, GeometryElement, ElementPart, 
 from .planning import check_contract, check_inventory, normalize_inventory, signature
 from .process_control import checkpoint
 from .progress import update as progress
+from .story_context import story_catalog, support_assets
 
 
-VERSION = 1
+VERSION = 2
 
 
 class OutlineScene(Model):
@@ -185,20 +186,35 @@ class ScreenplaySession:
                 self.windows[match] = (start, end)
                 cursor = match+1
         refs = [asset_path(name, root) for name in draft.references] if images is None else images
-        key = hashlib.sha256(json.dumps({'version': VERSION, 'request': signature(draft),
-            'mode': 'prepared' if preparation else 'direct', 'catalog': self.catalog,
-            'refs': [(str(ref), hashlib.sha256(ref.read_bytes()).hexdigest()) for ref in refs]},
-            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        identity = {'version': VERSION, 'request': signature(draft),
+            'mode': 'prepared' if preparation else 'direct', 'catalog': story_catalog(self.catalog),
+            'constraints': common.get('prepared_constraints', []),
+            'refs': [(str(ref), hashlib.sha256(ref.read_bytes()).hexdigest()) for ref in refs]}
+        def digest(value):
+            return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        key = digest(identity)
         self.file = studio.project_path(pid)/'screenplay-work'/f'{key}.json'
         self.file.parent.mkdir(exist_ok=True)
         saved = _read(self.file)
+        if saved.get('key') != key:
+            # Adopt only the exact verifiable legacy request, never a nearby
+            # project/story. Leave the old checkpoint intact for rollback.
+            legacy_identity = {**identity, 'version': 1, 'catalog': self.catalog}
+            legacy_identity.pop('constraints')
+            legacy_key = digest(legacy_identity)
+            legacy = _read(self.file.with_name(f'{legacy_key}.json'))
+            if legacy.get('key') == legacy_key:
+                saved = {**legacy, 'version': VERSION, 'key': key, 'adopted_from': legacy_key}
         self.state = saved if saved.get('key') == key else {
             'version': VERSION, 'key': key, 'outline': None, 'scenes': {}, 'errors': {}, 'attempts': {}}
+        self.state['story_contract'] = identity
         for field in ('scenes', 'errors', 'attempts'):
             if not isinstance(self.state.get(field), dict):
                 self.state[field] = {}
         self.scene_model = SceneScript if preparation else DirectSceneScript
         self.batch_model = SceneScripts if preparation else DirectSceneScripts
+        if self.state.get('adopted_from') and not self.file.exists():
+            self.save()
 
     def save(self):
         write_json(self.file, self.state)
@@ -274,10 +290,10 @@ class ScreenplaySession:
             {'prompt': self.draft.prompt, 'required_timeline': self.contract,
              'source_sections': [{'id': i, 'heading': text[:160]} for i, text in enumerate(self.sections)],
              'prepared_requirements': self.catalog, 'speech_catalog': self.speech,
-             'voices': self.common.get('voices', []), 'preferred_voice_id': self.draft.voice_id,
+             'preferred_voice_id': self.draft.voice_id,
              'preferred_voice_rate': self.draft.rate,
              'voice_mode': self.draft.voice_mode, 'output_defaults': self.common['output_defaults'],
-             'support_assets': self.common.get('support_assets', [])},
+             'support_assets': support_assets(self.common, self.draft)},
             OUTLINE, 'screenplay-outline', self.validate_outline, images=self.images)
         self.validate_outline(value)
         self.state['outline'] = value.model_dump(mode='json')

@@ -1,6 +1,6 @@
 {
   "id": "character-animation",
-  "version": 1,
+  "version": 2,
   "description": "Grounded poses, meaningful gestures, grip and release",
   "references": [
     "validation.md"

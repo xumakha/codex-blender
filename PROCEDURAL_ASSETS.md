@@ -129,10 +129,13 @@ upload mixes the chosen recording, and none suppresses speech while preserving e
 pipeline no longer forces `music_only`. Existing explicit music-only scene utilities remain supported.
 New defaults are portrait 1080x1920 at 30 FPS; stored user preferences are respected.
 
-Planner calls default to a 1800-second deadline, configurable with the positive integer environment
+Planner calls default to a 180-second deadline, configurable with the positive integer environment
 variable `CODEX_PLANNER_TIMEOUT_SECONDS`. A timeout preserves validated checkpoints and reports a
 resumable interruption. Resume retries the unfinished planner stage; partial model reasoning is not
 a checkpoint. Complete valid JSON written before a stalled CLI exit is validated and saved normally.
+Asset inventory timeouts try another available model once before stopping. Large completed recipes
+are referenced by catalog path in the initial inventory response and hydrated locally before validation,
+preserving their complete geometry, materials, rigs, pivots and parent links without AI transcription.
 
 ## Verification and limits
 

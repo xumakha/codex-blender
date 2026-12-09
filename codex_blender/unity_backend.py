@@ -146,6 +146,8 @@ def render(path, spec, root, mode, update):
 def _render_once(path, spec, root, mode, update):
     print('Unity: checking project and Editor bridge', flush=True)
     project = project_directory()
+    from .unity_editor import check_project, unresponsive_message
+    check_project(project)
     install(project)
     print('Unity: synchronizing reusable assets', flush=True)
     from .unity_sync import sync_once
@@ -193,7 +195,7 @@ def _render_once(path, spec, root, mode, update):
                     'render_seconds': state.get('elapsed_seconds')})
                 return
         if time.monotonic() - started > 180 and time.monotonic() - last_heartbeat > 180:
-            raise RuntimeError('Unity Editor is not responding. Open FrameStudioUnity and check its Console; saved frames are retained.')
+            raise RuntimeError(unresponsive_message(project))
         time.sleep(.25)
 
 

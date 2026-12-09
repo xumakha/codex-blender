@@ -317,13 +317,18 @@ class AssetPreparationTests(unittest.TestCase):
                 value=model(additions=[type(value.requirements[0])(
                     id='grass',label='Grass',source='grass',role='setting',
                     reason='Required ground cover',missing='Prepare missing grass')])
+            elif stage=='assets-expanded':
+                unresolved=task['unresolved_requirements']
+                self.assertEqual([row['requirement']['id'] for row in unresolved],['grass'])
+                value=model(fixes=[{'token':row['token'],'requirement':row['requirement']}
+                                   for row in unresolved])
             return planner_result(value,validate,kwargs)
         with patch.object(studio,'DATA',data),patch.object(director,'call_planner',side_effect=planner), \
              patch('codex_blender.fonts.ensure_font',return_value='font.ttf'), \
              patch('codex_blender.asset_generation.generate_missing') as generate, \
              patch.object(studio,'render_project') as render:
             studio.plan_scene(pid,draft,self.root,auto_render=True)
-        self.assertEqual(stages,['assets','assets-audit'])
+        self.assertEqual(stages,['assets','assets-audit','assets-expanded'])
         generate.assert_called_once()
         render.assert_not_called()
         saved=json.loads((path/'project.json').read_text(encoding='utf-8'))

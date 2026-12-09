@@ -123,6 +123,78 @@ class ScreenplayPlanningTests(unittest.TestCase):
         self.assertEqual(self.run_plan(lambda *args:self.fail('Completed script was regenerated')),first)
         self.assertEqual(self.calls,[])
 
+    def test_geometry_only_edits_keep_story_and_rebind_current_model_paths(self):
+        def respond(stage, task):
+            return self.outline if stage == 'screenplay-outline' else {
+                'scenes': [self.row(slot['id']) for slot in task['scenes']]}
+        before = self.run_plan(respond)
+        self.prepared.requirements[0].objects.append(
+            self.prepared.requirements[0].objects[0].model_copy(update={'name': 'connector'}))
+        self.prepared.requirements[0].objects[1].asset = 'improved-gear.glb'
+        self.calls.clear()
+        after = self.run_plan(lambda *args: self.fail('Geometry repair rewrote the approved story'))
+        self.assertEqual(self.calls, [])
+        self.assertEqual([s.actions for s in before.shots], [s.actions for s in after.shots])
+        self.assertEqual([s.narration for s in before.shots], [s.narration for s in after.shots])
+        self.assertEqual(after.shots[0].elements[0].asset_paths, ['improved-gear.glb'])
+
+    def test_story_contract_changes_invalidate_only_matching_story_identity(self):
+        def session():
+            return ScreenplaySession(self.pid, self.draft, self.root, self.common,
+                prompt_contract(self.draft.prompt), None, None, self.prepared)
+        original = session().file
+        for name, value in [('count', 2), ('source', 'Gear stops.'), ('label', 'Other gear'), ('role', 'setting')]:
+            old = getattr(self.prepared.requirements[0], name)
+            setattr(self.prepared.requirements[0], name, value)
+            self.assertNotEqual(session().file, original, name)
+            setattr(self.prepared.requirements[0], name, old)
+        self.common['prepared_constraints'].append('Keep the marked arrow visible')
+        self.assertNotEqual(session().file, original)
+        self.common['prepared_constraints'].pop()
+        self.draft.prompt = self.draft.prompt.replace('Xin chào!', 'Chào bạn!')
+        self.assertNotEqual(session().file, original)
+
+    def test_exact_legacy_story_is_adopted_without_overwriting_old_checkpoint(self):
+        import hashlib
+        from codex_blender.planning import signature
+        initial = ScreenplaySession(self.pid, self.draft, self.root, self.common,
+            prompt_contract(self.draft.prompt), None, None, self.prepared)
+        identity = {'version': 1, 'request': signature(self.draft), 'mode': 'prepared',
+                    'catalog': initial.catalog, 'refs': []}
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        legacy = initial.file.with_name(key+'.json')
+        saved = {'version': 1, 'key': key, 'outline': self.outline,
+                 'scenes': {name: self.row(name) for name in ('intro', 'ending')}, 'errors': {}, 'attempts': {}}
+        legacy.write_text(json.dumps(saved), encoding='utf-8')
+        original_bytes = legacy.read_bytes()
+        self.run_plan(lambda *args: self.fail('Exact legacy checkpoint was ignored'))
+        self.assertEqual(legacy.read_bytes(), original_bytes)
+        state = json.loads(initial.file.read_text(encoding='utf-8'))
+        self.assertEqual(state['adopted_from'], key)
+
+    def test_outline_omits_generated_audio_cache_but_preserves_selected_and_uploaded_audio(self):
+        cue = 'voices/cue-'+'a'*24+'.mp3'
+        self.common['support_assets'] = [
+            {'path': cue, 'kind': 'audio', 'name': 'cached-cue'},
+            {'path': 'audio-generated/bed-v1-playful.wav', 'kind': 'audio', 'name': 'generated-bed'},
+            {'path': 'voices/my-recording.wav', 'kind': 'audio', 'name': 'My recording'},
+            {'path': 'music/warm.wav', 'kind': 'audio', 'name': 'Warm music'},
+            {'path': 'fonts/round.ttf', 'kind': 'font', 'name': 'Round'},
+        ]
+        def respond(stage, task):
+            return self.outline if stage == 'screenplay-outline' else {
+                'scenes': [self.row(slot['id']) for slot in task['scenes']]}
+        self.run_plan(respond)
+        outline_task = self.calls[0]['task']
+        self.assertEqual([row['path'] for row in outline_task['support_assets']],
+                         ['voices/my-recording.wav', 'music/warm.wav'])
+        from codex_blender.story_context import support_assets
+        self.draft.music = cue
+        self.assertIn(cue, [row['path'] for row in support_assets(self.common, self.draft)])
+        self.draft.music = None
+        self.draft.prompt += '\nReuse '+cue
+        self.assertIn(cue, [row['path'] for row in support_assets(self.common, self.draft)])
+
     def test_topic_name_survives_outline_compilation_and_cached_resume(self):
         self.outline.update(title='How water travels through the world',
                             project_name='VÒNG TUẦN HOÀN NƯỚC')

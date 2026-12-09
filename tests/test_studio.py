@@ -249,6 +249,8 @@ class StudioTests(unittest.TestCase):
                 task=json.loads(kwargs['input'].split('INPUT:\n',1)[1])
                 if output.name.startswith('screenplay-outline-'):
                     captured['screenplay']=task
+                elif output.name.startswith('screenplay-scenes-'):
+                    captured['screenplay-scenes']=task
                 value=screenplay_value(value,'Hộp xanh',task,output.name.rsplit('-',1)[0])
             else:
                 from codex_blender.prepared_layout import PreparedShotLayout
@@ -272,7 +274,11 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(saved['draft']['duration'],12)
         voice_task=captured['screenplay']
         self.assertEqual(voice_task['preferred_voice_id'],audio.ELEVENLABS_VOICE_ID)
-        self.assertIn(audio.ELEVENLABS_VOICE_ID,{voice['id'] for voice in voice_task['voices']})
+        # The outline has no voice field; scene scripts choose and validate voices.
+        self.assertNotIn('voices',voice_task)
+        scene_task=captured['screenplay-scenes']
+        self.assertEqual(scene_task['preferred_voice_id'],audio.ELEVENLABS_VOICE_ID)
+        self.assertIn(audio.ELEVENLABS_VOICE_ID,{voice['id'] for voice in scene_task['voices']})
         task=json.loads(captured['task'].split('INPUT:\n',1)[1])
         self.assertNotIn('support_assets',task)
         self.assertNotIn('duration',task)
@@ -329,8 +335,10 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(saved['draft']['scene']['project_name'], 'HỘP XANH')
         task = requests['screenplay-outline'][1]
         self.assertEqual(task['preferred_voice_id'], audio.ELEVENLABS_VOICE_ID)
-        self.assertIn(audio.ELEVENLABS_VOICE_ID, {voice['id'] for voice in task['voices']})
+        self.assertNotIn('voices', task)
         self.assertNotIn('duration', task)
+        scene_task = requests['screenplay-scenes-scene_01'][1]
+        self.assertIn(audio.ELEVENLABS_VOICE_ID, {voice['id'] for voice in scene_task['voices']})
         rendered = studio.scene_for_render(studio.Draft.model_validate(saved['draft']))
         self.assertEqual(rendered.duration, 12)
         self.assertEqual(rendered.shots[0].objects[0].keyframes[0].time, 12)

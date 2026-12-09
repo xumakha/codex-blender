@@ -305,6 +305,51 @@ class PlannerCallsTests(unittest.TestCase):
         worker.assert_called_once()
         self.assertEqual(seen, [self.design])
 
+    def test_unity_channels_expand_before_validation_and_save_canonical_checkpoint(self):
+        from tests.test_unity_motion_channels import example_layout
+        from codex_blender.unity_motion_channels import compact_layout
+        from codex_blender.unity_planner import UnityLayout
+        original = example_layout()
+        checked = []
+        def run(command, **kwargs):
+            schema = json.loads(Path(command[command.index('--output-schema')+1]).read_text())
+            self.assertIn('motion', json.dumps(schema))
+            Path(command[command.index('-o')+1]).write_text(compact_layout(original).model_dump_json(), encoding='utf-8')
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(director.subprocess, 'run', side_effect=run) as worker:
+            for _ in range(2):
+                value = director.call_planner(self.pid, self.draft, self.root, UnityLayout,
+                    {'shot': {'shot_index': 0}}, 'Animate the actor.', 'unity-layout-shot-01-repair',
+                    checked.append, attempts=1)
+                self.assertEqual(value, original)
+        worker.assert_called_once()
+        # One validation for the new response, one for the resumed canonical
+        # checkpoint; the expanded response is not validated twice.
+        self.assertEqual(len(checked), 2)
+        self.assertTrue(all(isinstance(value, UnityLayout) for value in checked))
+        self.assertIn('model="gpt-6.1-terra"', worker.call_args.args[0])
+        files = [p for p in studio.project_path(self.pid).glob('unity-layout-shot-01-repair-*-checkpoint.json')
+                 if '-channels-' not in p.name]
+        self.assertEqual(len(files), 1)
+        self.assertEqual(UnityLayout.model_validate_json(files[0].read_text()), original)
+
+    def test_approved_full_unity_checkpoint_precedes_channel_schema(self):
+        from tests.test_unity_motion_channels import example_layout
+        from codex_blender.unity_planner import UnityLayout
+        original = example_layout()
+        def run(command, **kwargs):
+            Path(command[command.index('-o')+1]).write_text(original.model_dump_json(), encoding='utf-8')
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(director.subprocess, 'run', side_effect=run):
+            director.call_planner(self.pid, self.draft, self.root, UnityLayout,
+                {}, 'Animate.', 'unity-layout-shot-01', attempts=1, on_response=lambda raw: None)
+        with patch('codex_blender.unity_motion_channels.expand_layout', side_effect=AssertionError('Already approved')), \
+             patch.object(director.subprocess, 'run') as worker:
+            result = director.call_planner(self.pid, self.draft, self.root, UnityLayout,
+                {}, 'Animate.', 'unity-layout-shot-01', attempts=1)
+        worker.assert_not_called()
+        self.assertEqual(result, original)
+
     def test_damaged_stage_checkpoint_is_replaced_by_validated_output(self):
         with patch.object(director.subprocess, 'run', side_effect=self.successful) as worker:
             self.call()
@@ -355,6 +400,32 @@ class PlannerCallsTests(unittest.TestCase):
             self.assertEqual(worker.call_count, 2)
             self.assertIn('model="gpt-6.1-terra"', worker.call_args_list[0].args[0])
             self.assertIn('model="gpt-6.1-sol"', worker.call_args_list[1].args[0])
+
+    def test_asset_inventory_timeout_switches_model_once_and_reuses_completed_response(self):
+        def run(command, **kwargs):
+            if worker.call_count == 1:
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            return self.successful(command, **kwargs)
+        with patch.object(director.subprocess, 'run', side_effect=run) as worker:
+            for _ in range(2):
+                result = director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+                    {'prompt': 'A box'}, 'Return a box.', 'assets', attempts=1)
+                self.assertEqual(result, self.design)
+        self.assertEqual(worker.call_count, 2)
+        self.assertNotEqual(worker.call_args_list[0].args[0], worker.call_args_list[1].args[0])
+        usage = studio.read_project(self.pid)['planner_usage']
+        self.assertEqual(usage['calls'], 2)
+        self.assertEqual(usage['unknown_usage_calls'], 1)
+
+    def test_persistent_inventory_timeout_stops_after_one_fallback_and_retains_project(self):
+        with patch.object(director.subprocess, 'run',
+                          side_effect=subprocess.TimeoutExpired(['codex'], 180)) as worker:
+            with self.assertRaisesRegex(director.PlannerTimedOut, 'JSON hoàn chỉnh'):
+                director.call_planner(self.pid, self.draft, self.root, ShotDesign,
+                    {'prompt': 'A box'}, 'Return a box.', 'assets', attempts=3)
+        self.assertEqual(worker.call_count, 2)
+        self.assertEqual(studio.read_project(self.pid)['draft'], self.draft.model_dump(mode='json'))
+        self.assertEqual(studio.read_project(self.pid)['planner_usage']['calls'], 2)
 
     def test_stage_timeout_caps_the_global_wait_and_keeps_explicit_shorter_limit(self):
         for global_timeout,expected in [('1800',180),('30',30)]:

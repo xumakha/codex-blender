@@ -237,6 +237,10 @@ Tài liệu giao thức/cách kết nối: [OpenAI MCP](https://learn.chatgpt.co
 
 See [PROCEDURAL_ASSETS.md](PROCEDURAL_ASSETS.md) for the reusable Blender library, registry, generic blueprint/description composition, animation and scene APIs, preview generation and validation commands. Voice controls support prompt narration, TTS and uploaded recordings; narration uses a natural speaking rate, punctuation-aware short pauses and measured audio duration. Shots and animation timelines extend as needed rather than speeding up or cutting speech. New video defaults are 1080x1920 at 30 FPS. Existing user settings and original assets are preserved.
 
+[T04 production learning and measured context/motion reductions](docs/blender-intelligence/T04_LEARNING.md) documents cue-based animation guidance, bounded local easing, geometry-independent story checkpoints and offline replay results. Existing approved layouts remain reusable.
+
+Unity rendering targets the project saved in `studio-data/unity-sync.json`; open that same project in the Editor. Preview uses the local FrameStudioJobs bridge independently of MCP transport. The render worker checks for a different open project before synchronizing or queueing a job, and diagnostics name the configured project. A failed preview can resume with its saved frames.
+
 Edge TTS cần `edge-tts>=7.4.1` để nhận diện kết nối bị đóng trước khi có âm thanh và phát hiện audio bị cắt giữa chừng. Tool giữ giọng đã chọn, thử tối đa 5 kết nối trong thời gian chờ tổng, bỏ bản audio/timestamp dở trước khi thử lại và giữ file thành công trước đó. Không bật thêm vòng retry bên trong thư viện để tránh nhân số yêu cầu. `server.log` ghi loại lỗi và mã đóng kết nối, không ghi lời đọc hay token dịch vụ. Kết nối từng giọng vẫn có thể chập chờn từ phía dịch vụ; cập nhật thư viện không bảo đảm Microsoft luôn trả âm thanh.
 
 ### Merged local and GitHub workflows
@@ -307,6 +311,9 @@ Mỗi lượt gọi AI có giới hạn mặc định 180 giây, bao gồm kiể
 Có thể đặt `CODEX_PLANNER_TIMEOUT_SECONDS` để thay đổi; giới hạn riêng của từng bước
 vẫn áp dụng nếu ngắn hơn. Khi hết giờ, tool dừng cả CLI con của đúng lượt gọi đó,
 giữ checkpoint và áp dụng cơ chế thử lại/chuyển model hiện có của bước tương ứng.
+Kiểm kê assets tự đổi model và thử lại tối đa một lần khi chưa nhận JSON hoàn chỉnh.
+Khi ứng viên có assembly sẵn (dù thư viện nhỏ), kiểm kê dùng đường dẫn tham chiếu; tool nạp nguyên component,
+rig, pivot và liên kết từ thư viện, tránh yêu cầu AI chép lại assembly đã có.
 
 Chỉ bổ sung metadata không gian cho assembly cũ còn thiếu; không xuất lại GLB đã
 hoàn thành. Đổi âm lượng không làm mất kết quả kiểm tra hình ảnh. Đổi camera, pose,

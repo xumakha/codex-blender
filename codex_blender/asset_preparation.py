@@ -27,7 +27,9 @@ class PreparedRequirement(Model):
     # a smaller template-list cap rejects valid saved assemblies on resume.
     objects: list[Object] = Field(default_factory=list)
     rigs: list[Rig] = Field(default_factory=list,max_length=30)
-    required_links: list[ComponentLink] = Field(default_factory=list,max_length=150)
+    # A reused assembly can have one parent link per expanded object. Keep
+    # complete existing rigs instead of rejecting recipes with >150 parts.
+    required_links: list[ComponentLink] = Field(default_factory=list,max_length=4000)
     missing: str = Field(default='',max_length=2000)
 
 class AssetPreparation(Model):

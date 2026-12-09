@@ -370,6 +370,33 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
             # approved/staged shots. Only the new planner response is compact.
             write_json(checkpoint_path, value.model_dump(mode='json'))
             return value
+    if model.__name__ in {'UnityLayout', 'UnityLayouts'} and on_response is None:
+        from .unity_planner import UnityLayout, UnityLayouts
+        from .unity_motion_channels import (ChannelUnityLayout, ChannelUnityLayouts, expand_layout,
+                                            INSTRUCTIONS as CHANNEL_INSTRUCTIONS)
+        if model in (UnityLayout, UnityLayouts):
+            # The nested call validates the expanded layout (including a resumed
+            # '-channels' checkpoint). Reuse that exact result instead of
+            # expanding and running the geometric validation a second time.
+            accepted = {}
+            def validate_channels(compact):
+                expanded = expand_layout(compact)
+                if validate:
+                    validate(expanded)
+                accepted['compact'], accepted['value'] = compact, expanded
+            compact = call_planner(pid, draft, root,
+                ChannelUnityLayout if model is UnityLayout else ChannelUnityLayouts,
+                task, instructions+CHANNEL_INSTRUCTIONS, stage+'-channels', validate_channels,
+                images=images, attempts=attempts, timeout_seconds=timeout_seconds)
+            if accepted.get('compact') is compact:
+                value = accepted['value']
+            else:
+                value = expand_layout(compact)
+                if validate:
+                    validate(value)
+            # Keep the renderer and all approved legacy checkpoint contracts.
+            write_json(checkpoint_path, value.model_dump(mode='json'))
+            return value
     launch = codex_command()
     schema = path / f"{stage}-schema.json"
     schema.write_text(json.dumps(strict_schema(model.model_json_schema())), encoding="utf-8")
@@ -379,7 +406,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
     timeout_retries = 0
     timed_out_model = None
     retry_timeout = (model.__name__ in {'ShotVisualRepair', 'PreviewReview', 'UnityShotRepair', 'UnityQualityReview'}
-                     or stage.startswith(('screenplay', 'shot-', 'unity-layout')))
+                     or stage.startswith(('screenplay', 'shot-', 'unity-layout', 'assets')))
     if stage.startswith('shot-') and task.get('prepared_requirements'):
         from .planner_policy import compact_scene_context
         task = compact_scene_context(task)
@@ -485,8 +512,8 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
             checkpoint(pid)
             raise PlannerTimedOut(
                 f'Codex vượt thời gian chờ {timeout} giây ở bước {stage}. '
-                'Các bước đã hoàn thành được giữ lại. Kiểm tra kết nối hoặc usage, '
-                'rồi chọn Tiếp tục để chạy lại bước đang dở. Chi tiết trong planning.log.')
+                'Chưa nhận được JSON hoàn chỉnh. Các bước đã hoàn thành được giữ lại; '
+                'chọn Tiếp tục để chạy lại bước đang dở. Chi tiết trong planning.log.')
         if incomplete:
             checkpoint(pid)
             if startup_access_denied(tail):

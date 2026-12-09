@@ -60,7 +60,8 @@ def phase_for(stage, schema):
         return 'story'
     if schema in {'GeneratedAssembly', 'AssetPreparation', 'InventoryChanges'} or stage.startswith(('assets', 'generate-', 'inventory')):
         return 'object'
-    if schema in {'UnityLayouts', 'Compositions', 'UnityShotRepair', 'UnityRepairs'}:
+    if schema in {'UnityLayout', 'UnityLayouts', 'ChannelUnityLayout', 'ChannelUnityLayouts',
+                  'Compositions', 'UnityShotRepair', 'UnityRepairs'}:
         return 'layout'
     return 'motion'
 
