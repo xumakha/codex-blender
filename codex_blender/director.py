@@ -406,6 +406,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
     timeout_retries = 0
     timed_out_model = None
     retry_timeout = (model.__name__ in {'ShotVisualRepair', 'PreviewReview', 'UnityShotRepair', 'UnityQualityReview'}
+                     or model.__name__ == 'GeneratedAssembly' and bool(task.get('requirement', {}).get('objects'))
                      or stage.startswith(('screenplay', 'shot-', 'unity-layout', 'assets')))
     if stage == 'assets-expanded' and (len(task.get('unresolved_requirements', [])) > 1
                                       or len(task.get('models', [])) > 1):
@@ -533,9 +534,12 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                     'cần chia nhỏ ngữ cảnh trước khi thử lại. Các asset và checkpoint đã được giữ lại. '
                     'Chi tiết trong planning.log.')
             if 'usage limit' in tail.casefold():
-                raise PlannerInterrupted(f'Codex đã chạm giới hạn usage ở bước {stage}. Xem planning.log để biết thời gian thử lại, rồi chọn Tiếp tục.')
+                raise PlannerInterrupted(f'Codex đã chạm giới hạn usage ở bước {stage}. '
+                    'Đổi tài khoản còn hạn mức tại Cài đặt → Tài khoản Codex, hoặc xem planning.log để biết thời gian thử lại, '
+                    'rồi chọn Tiếp tục. Checkpoint đã được giữ lại.')
             if any(value in tail.casefold() for value in ('insufficient_quota','quota_exceeded','exceeded your current quota')):
-                raise PlannerInterrupted(f'Codex báo hết quota ở bước {stage}. Kiểm tra hạn mức của tài khoản rồi Tiếp tục; checkpoint đã được giữ lại.')
+                raise PlannerInterrupted(f'Codex báo hết quota ở bước {stage}. '
+                    'Kiểm tra hạn mức hoặc đổi tài khoản tại Cài đặt → Tài khoản Codex rồi chọn Tiếp tục; checkpoint đã được giữ lại.')
             if transient_rate_limit(tail):
                 raise PlannerInterrupted(f'Codex trả HTTP 429 (Too Many Requests) ở bước {stage}, vẫn lỗi sau một lần tự thử lại. '
                     'Máy chủ đang giới hạn yêu cầu; thông báo này chưa xác định được hạn mức cụ thể. '

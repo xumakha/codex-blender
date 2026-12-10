@@ -39,6 +39,8 @@ Chọn **Nhiều asset từ một ảnh** nếu ảnh chứa nhiều đồ vật
 
 Đây là bản diễn giải hình dáng/màu sắc từ ảnh, phù hợp với vật thể có cấu trúc rõ; không phải quét 3D hay bảo đảm tái tạo chính xác các mặt khuất. Các ảnh đầu vào được gửi tới Codex khi bấm dựng. Tác vụ và log được lưu trên máy, có thể theo dõi sau khi tải lại trang; tác vụ bị ngắt khi server khởi động lại có thể lấy lại đầu vào để thử lại.
 
+Trong luồng video dùng assets chuẩn bị sẵn, khi các lượt sửa không làm asset cũ phù hợp, chế độ tự sửa sẽ chuyển sang dựng bản thay thế cho các component của riêng asset đó. Tool giữ file nguồn, rig/pivot và các asset đã hoàn thành; bản thay thế phải qua kiểm tra geometry và preview trước khi dùng. Bản xuất bị chặn do nhầm phép chuyển mesh sang GLB được kiểm tra lại từ thiết kế đã lưu, không dựng lại từ đầu. Số lượt dựng thay thế được lưu cùng checkpoint để tải lại hoặc tiếp tục không tạo vòng lặp vô hạn.
+
 Kiểm tra luồng Blender/GLB bằng `python scripts/smoke_assetgen.py`. Thêm `--live` để thử Codex với ảnh tổng hợp do bài test tự render. `python scripts/qa_assetgen_browser.py` kiểm tra giao diện trên server test cổng 8766 bằng Chrome và Playwright.
 
 Chạy `start-studio.cmd` (nhấp đúp trên Windows), rồi mở **http://127.0.0.1:8765**. Hoặc chạy:
@@ -48,6 +50,8 @@ Chạy `start-studio.cmd` (nhấp đúp trên Windows), rồi mở **http://127.
 ```
 
 Ứng dụng chạy trên máy, không cần đưa lên dịch vụ hosting. `start-studio.cmd` tự khởi động server nền và mở trình duyệt; chạy lại sẽ dùng server đã có. Nếu chạy lệnh CLI trực tiếp thì giữ cửa sổ Terminal mở khi sử dụng. Codex CLI phải được đăng nhập (`codex.cmd login status`). Log và PID của server nền ở `studio-data/server.log` và `studio-data/server.pid`.
+
+Đăng nhập hoặc đổi tài khoản ngay tại **Cài đặt → Tài khoản Codex → Đổi tài khoản Codex**. Studio mở trang đăng nhập chính thức của OpenAI và tự cập nhật khi hoàn tất; liên kết **Mở trang đăng nhập OpenAI** dùng khi trình duyệt không tự mở. Chọn tài khoản mới trên trang OpenAI; nếu trang vẫn nhận tài khoản cũ, đăng xuất tài khoản đó trên trang OpenAI rồi dùng lại liên kết. Phiên này dùng chung với Codex CLI trên máy. Nếu tác vụ dừng vì hết hạn mức, đăng nhập tài khoản còn hạn mức rồi bấm **Tiếp tục** tại tác vụ để dùng checkpoint đã lưu. Dự án, assets và khung hình đã render được giữ nguyên. Studio không tự đổi tài khoản và không gửi token đăng nhập về giao diện.
 
 Trong Studio:
 

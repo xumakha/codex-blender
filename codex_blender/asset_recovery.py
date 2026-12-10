@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -32,6 +33,18 @@ SYSTEM_ERRORS = ('no space left', 'disk full', 'not enough space on', 'errno 28'
                  'permission denied', 'access is denied', 'read-only file system', 'winerror 5')
 GPU_ERRORS = ('cuda error', 'cuda driver', 'optix error', 'failed to create cuda',
               'failed to allocate', 'out of memory', 'no device found', 'no valid device')
+REBUILD_ATTEMPTS = 2
+REBUILD = '''
+The ordinary repairs did not produce a usable asset. Automatically construct a replacement
+for the unsuitable components of THIS requirement, in new files. Do not keep retrying the
+same incompatible source model. Search useful library parts first, then use simple reusable
+procedural geometry; custom meshes only where their shape is necessary. Keep the recognizable
+subject, requested action, required links, existing rig and its physical pivots. Keep unaffected
+parts. A retained part may become an empty pivot with replacement geometry beneath it, so the
+old source mesh does not constrain the new shape. Do not hide a broken asset to pass review.
+Use reconstruction.replaceable_components as the exact permitted component names. The app
+records their replacement authority locally. No code, scripts or tools; validated JSON only.
+'''
 
 
 class AssetRepairExhausted(RuntimeError):
@@ -105,6 +118,8 @@ def _remember_reuse(folder, root, staging, key, requirement, objects, rigs, draf
                     reuse_key=key)
     sources = sorted({relative+'/assembly.glb', relative+'/assembly.json',
                       *(obj.asset for obj in objects if obj.asset)})
+    if (folder/'source-design.json').is_file():
+        sources.append(relative+'/source-design.json')
     metadata['reuse_sources'] = []
     for name in sources:
         staged = _inside(staging, name)
@@ -223,6 +238,36 @@ def _recipe(folder, root, models, count, staging=None, requirement=None):
         raise ValueError('Kết quả xuất asset bị thiếu hoặc không hợp lệ: '+str(exc)) from exc
 
 
+def _record_source_design(folder, design):
+    """Keep the validated authoring contract alongside its compiled GLB recipe."""
+    path = folder/'source-design.json'
+    value = design.model_dump(mode='json')
+    if path.exists():
+        if _read_json(path) != value:
+            raise ValueError('Source design của asset đã xuất không khớp checkpoint')
+    else:
+        write_json(path, value)
+
+
+def _compiled_recipe_matches(design, recipe):
+    """Check the exporter's exact geometry-to-model conversion, including pivot rebasing."""
+    from .component_reuse import primitive_key, reuse_prototype
+    expected = []
+    for obj in design.objects:
+        data = obj.model_dump(mode='json')
+        if obj.kind in ('model', 'empty'):
+            expected.append(data)
+        else:
+            key = primitive_key(data)
+            if not key:
+                return False
+            expected.append(reuse_prototype(data, 'generated/shared-geometry/'+key+'.glb'))
+    actual = [Object.model_validate(obj).model_dump(mode='json') for obj in recipe['objects']]
+    return (expected == actual
+            and [rig.model_dump(mode='json') for rig in design.rigs] == recipe['rigs']
+            and [repair.model_dump(mode='json') for repair in design.component_repairs] == recipe.get('component_repairs', []))
+
+
 def _validate_recipe(folder, root, models, count, staging, requirement=None):
     from .asset_preparation import check_models, model_counts
     if not complete_blend(folder/'assembly.blend') or not complete_png(folder/'preview.png'):
@@ -252,7 +297,21 @@ def _validate_recipe(folder, root, models, count, staging, requirement=None):
         check_models([obj], allowed | set(counts), source)
         validate_glb(asset_path(obj.asset, source))
     if requirement is not None:
-        _validate_retained(requirement, objects, rigs, models, root, value.get('component_repairs', []))
+        try:
+            _validate_retained(requirement, objects, rigs, models, root, value.get('component_repairs', []))
+        except ValueError as exc:
+            # Baking a native replacement resets its source-mesh pivot and
+            # changes its path. Check the exact compiler conversion before
+            # applying retention rules to the validated authoring design.
+            from .asset_generation import GeneratedAssembly, validate_generated
+            source = _read_json(folder/'source-design.json')
+            if source is None:
+                raise
+            design = GeneratedAssembly.model_validate(source)
+            if not _compiled_recipe_matches(design, value):
+                raise ValueError(str(exc)+'. Recipe xuất không khớp phép chuyển geometry sang GLB đã được xác nhận') from exc
+            validate_generated(design, models, root)
+            _validate_retained(requirement, design.objects, design.rigs, models, root, design.component_repairs)
     return objects, rigs
 
 
@@ -354,6 +413,17 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                 'error': state.get('feedback', {}).get('error', '')}
             studio.save_project(pid, asset_repairs=repairs, planning_detail=detail)
 
+    def begin_rebuild():
+        nonlocal limit
+        if not draft.auto_repair or not requirement.objects or state.get('rebuild_phase'):
+            return False
+        state.update(rebuild_phase=True, rebuild_started_at=state.get('cycle_attempt', 0),
+                     rebuild_limit=state.get('cycle_attempt', 0)+REBUILD_ATTEMPTS,
+                     remaining=REBUILD_ATTEMPTS, active=None)
+        limit = state['rebuild_limit']
+        save('rebuilding', 'Asset cũ chưa phù hợp; đang tự dựng bản thay thế: '+requirement.label)
+        return True
+
     # Retain legacy project checkpoints, then look for the same completed asset in the library.
     reuse_key = _reuse_key(draft, requirement, root)
     cached = [state.get('output'), 'generated/auto-prepared/'+seed, *_reusable_folders(root, reuse_key)]
@@ -373,7 +443,41 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
         save('completed', 'Đã dùng lại asset hoàn chỉnh: '+requirement.label)
         return
 
-    if state.get('state') in (None, 'failed', 'blocked', 'completed'):
+    # Recheck complete staged exports rejected only by the old post-bake
+    # check. Visual review still runs before any library publication.
+    if state.get('state') == 'failed' and not state.get('active'):
+        for item in reversed(state.get('history', [])):
+            token = item.get('attempt', '')
+            if not re.fullmatch(r'[a-f0-9]{12}', token) or token in state.get('recovered_exports', []):
+                continue
+            work = _inside(work_root, token)
+            staging = _inside(root, STAGING+'/'+seed+'/'+token)
+            relative = 'generated/auto-prepared/'+asset_slug(requirement.label)+'-'+seed+'-'+token
+            folder = staging/relative
+            if not (work/'design.json').is_file() or not (folder/'result.json').is_file():
+                continue
+            state.setdefault('recovered_exports', []).append(token)
+            try:
+                design = GeneratedAssembly.model_validate_json((work/'design.json').read_text(encoding='utf-8'))
+                _retain_partial(requirement, design, models, root)
+                validate_generated(design, models, root)
+                if not _compiled_recipe_matches(design, _read_json(folder/'result.json', {})):
+                    continue
+                _record_source_design(folder, design)
+                _recipe(folder, root, models, requirement.count, staging, requirement)
+            except (ValueError, OSError, KeyError, TypeError):
+                continue
+            digest = _design_key(design.model_dump(mode='json'))
+            state['rejected'] = [value for value in state.get('rejected', []) if value != digest]
+            state.update(active=token, remaining=0)
+            save('exporting', 'Đang kiểm tra lại bản asset đã dựng: '+requirement.label)
+            break
+    if state.get('rebuild_phase'):
+        limit = state['rebuild_limit']
+        state['remaining'] = max(0, limit-state.get('cycle_attempt', 0))
+    elif state.get('state') == 'failed' and begin_rebuild():
+        pass
+    elif state.get('state') in (None, 'failed', 'blocked', 'completed'):
         # A fresh, explicit retry gets a new bounded budget, retaining the last error.
         state.update(remaining=limit, cycle_attempt=0, active=None, rejected=[])
     else:
@@ -405,6 +509,12 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
         def valid(value):
             nonlocal candidate
             candidate = value
+            if state.get('rebuild_phase'):
+                from .asset_generation import ComponentRepair
+                names = {obj.name for obj in requirement.objects if obj.kind != 'empty'}
+                existing = {repair.name for repair in value.component_repairs}
+                value.component_repairs.extend(ComponentRepair(name=obj.name, source=requirement.missing[:1000])
+                    for obj in value.objects if obj.name in names and obj.name not in existing)
             _retain_partial(requirement, value, models, root)
             validate_generated(value, models, root)
 
@@ -414,13 +524,19 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
             detail = (f'Đang tự sửa asset {requirement.label} '
                       f'(lần {state["cycle_attempt"]}/{limit})' if repair else
                       'Đang dựng asset: '+requirement.label)
-            save('repairing' if repair else 'planning', detail)
+            if state.get('rebuild_phase'):
+                detail = 'Đang tự dựng bản thay thế: '+requirement.label
+            save('rebuilding' if state.get('rebuild_phase') else 'repairing' if repair else 'planning', detail)
             design_path = work/'design.json'
             if design_path.is_file():
                 candidate = GeneratedAssembly.model_validate_json(design_path.read_text(encoding='utf-8'))
             else:
-                task = {'prompt': requirement.source, 'requirement': requirement.model_dump(mode='json'),
+                task = {'prompt': requirement.source, 'requirement': requirement.model_dump(mode='json', exclude_defaults=True),
                         'models': compact, 'reference_details': details}
+                if state.get('rebuild_phase'):
+                    task['reconstruction'] = {'reason':feedback.get('error',''),
+                        'replaceable_components':[obj.name for obj in requirement.objects if obj.kind != 'empty'],
+                        'keep_source_files':True, 'preserve_rig_and_pivots':True}
                 if requirement.objects:
                     task['retained_contract'] = {
                         'component_repair_names': [obj.name for obj in requirement.objects],
@@ -439,7 +555,7 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                 failed_images = [Path(name) for name in feedback.get('preview_images', [])
                                  if Path(name).is_file() and Path(name).resolve().is_relative_to(root.resolve())]
                 candidate = planner(pid, reference_draft, root, GeneratedAssembly, task,
-                    GENERATE+(REPAIR if feedback else ''), 'generate-'+requirement.id+'-'+token,
+                    GENERATE+(REPAIR if feedback else '')+(REBUILD if state.get('rebuild_phase') else ''), 'generate-'+requirement.id+'-'+token,
                     valid, attempts=1, **({'images':failed_images[:3]} if failed_images else {}))
             valid(candidate)
             digest = _design_key(candidate.model_dump(mode='json'))
@@ -466,6 +582,8 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                         raise
                     # A shutdown crash after a complete export need not waste another AI request.
                     try:
+                        if folder.is_dir():
+                            _record_source_design(folder, candidate)
                         _recipe(folder, root, models, requirement.count, staging, requirement)
                     except (ValueError, OSError, KeyError, TypeError):
                         if not state.get('cpu') and any(token in exc.log.casefold() for token in GPU_ERRORS):
@@ -475,6 +593,7 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
                             _run_export(options, work, pid, force_cpu=True)
                         else:
                             raise exc
+            _record_source_design(folder, candidate)
             objects, rigs = _recipe(folder, root, models, requirement.count, staging, requirement)
             from .visual_validation import inspect_frames
             images = [folder/name for name in ('preview.png', 'preview-side.png', 'preview-top.png') if (folder/name).is_file()]
@@ -515,6 +634,9 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
             if isinstance(exc, AssetExportError) and exc.blocked:
                 save('blocked', 'Không thể ghi hoặc xuất asset: '+requirement.label)
                 raise RuntimeError(f'{requirement.label}: {exc}. Xem asset-generation.log.') from exc
+            if not state['remaining'] and begin_rebuild():
+                checkpoint(pid)
+                continue
             save('repairing' if state['remaining'] else 'failed',
                  'Đang xử lý lỗi asset: '+requirement.label)
             checkpoint(pid)

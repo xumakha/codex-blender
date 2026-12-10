@@ -21,3 +21,5 @@
  .sidebar .recent-projects{max-height:none;overflow:visible}
 }
 @media(max-width:700px){.sidebar-scroll>.nav-label{display:none}}
+
+.codex-account-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}#codex-account-card .helper{overflow-wrap:anywhere}#codex-account-card .login-error{color:#f0a18e}

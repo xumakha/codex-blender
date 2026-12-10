@@ -49,6 +49,15 @@ def suppress_model(model):
         _UNAVAILABLE[(os.environ.get('CODEX_HOME', str(Path.home()/'.codex')), model)] = time.monotonic()+600
 
 
+def clear_model_suppressions():
+    """A newly selected account can have different model access."""
+    home = os.environ.get('CODEX_HOME', str(Path.home()/'.codex'))
+    with _LOCK:
+        for key in list(_UNAVAILABLE):
+            if key[0] == home:
+                del _UNAVAILABLE[key]
+
+
 def model_unavailable(message):
     text = message.casefold()
     if 'usage limit' in text or 'rate limit' in text:

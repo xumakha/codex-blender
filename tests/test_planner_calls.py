@@ -381,6 +381,34 @@ class PlannerCallsTests(unittest.TestCase):
         self.assertTrue(data['calls'][0]['timed_out'])
         self.assertEqual(data['summary']['unknown_usage_calls'], 1)
 
+    def test_retained_assembly_timeout_tries_one_other_model_and_caches_the_delta(self):
+        from codex_blender.asset_generation import GeneratedAssembly
+        delta = GeneratedAssembly(description='Only the missing component',objects=[{'name':'new_part','kind':'cube'}])
+        task = {'requirement':{'objects':[{'name':'retained_part','kind':'cube'}]}}
+        def respond(command, **kwargs):
+            if worker.call_count == 1:
+                raise subprocess.TimeoutExpired(command,kwargs['timeout'])
+            Path(command[command.index('-o')+1]).write_text(delta.model_dump_json(),encoding='utf-8')
+            return subprocess.CompletedProcess(command,0)
+        with patch.object(director.subprocess,'run',side_effect=respond) as worker:
+            for _ in range(2):
+                result = director.call_planner(self.pid,self.draft,self.root,GeneratedAssembly,
+                    task,'Return only changed and new parts.','generate-partial',attempts=1)
+                self.assertEqual(result,delta)
+        self.assertEqual(worker.call_count,2)
+        data = json.loads((studio.project_path(self.pid)/'planner-usage.json').read_text(encoding='utf-8'))
+        self.assertTrue(data['calls'][0]['timed_out'])
+        self.assertNotEqual(data['calls'][0]['model'],data['calls'][1]['model'])
+
+    def test_retained_assembly_persistent_timeout_is_bounded_to_two_calls(self):
+        from codex_blender.asset_generation import GeneratedAssembly
+        with patch.object(director.subprocess,'run',side_effect=subprocess.TimeoutExpired('codex',180)) as worker:
+            with self.assertRaises(director.PlannerTimedOut):
+                director.call_planner(self.pid,self.draft,self.root,GeneratedAssembly,
+                    {'requirement':{'objects':[{'name':'part','kind':'cube'}]}},
+                    'Return only edits.','generate-partial',attempts=1)
+        self.assertEqual(worker.call_count,2)
+
     def test_visual_repair_retries_empty_timed_out_output_and_keeps_checkpoint(self):
         from codex_blender.shot_repairs import ShotVisualRepair
         value = ShotVisualRepair(object_edits=[{'name': 'box', 'location': [0, 0, 1]}])

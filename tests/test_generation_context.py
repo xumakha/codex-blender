@@ -72,6 +72,39 @@ class GenerationContextTests(unittest.TestCase):
             _,details=generation_context(SimpleNamespace(label='food',missing='food'),models,None)
         self.assertEqual([item['path'] for item in details],['healthy.glb'])
 
+    def test_partial_repair_uses_authored_nodes_and_omits_unrelated_recipe_details(self):
+        import copy
+        from codex_blender.models import Object
+        requirement = SimpleNamespace(label='Machine', missing='Split the existing panel',
+            objects=[Object(name='panel',kind='model',asset='source.glb',asset_nodes=['panel*'])])
+        models = [{'path':'source.glb','name':'Machine source'},
+                  *[{'path':f'machine-{i}.glb','name':'Machine',
+                     'prepared_assembly':{'objects':[{'name':'root','kind':'empty'}], 'rigs':[]}}
+                    for i in range(20)]]
+        before = copy.deepcopy(models)
+        def detail(path, root):
+            return {'path':path, 'nodes':[{'name':'panel_L'}, {'name':'panel_R'}, {'name':'unrelated'}],
+                    'recipe':{'objects':['x'*200000]}}
+        with patch('codex_blender.asset_generation.inspect_reference',side_effect=detail) as inspect:
+            compact, details = generation_context(requirement,models,None)
+        self.assertEqual([item['path'] for item in details], ['source.glb'])
+        self.assertEqual([node['name'] for node in details[0]['nodes']], ['panel_L','panel_R'])
+        self.assertNotIn('recipe', details[0])
+        self.assertTrue(all('prepared_assembly' not in item for item in compact))
+        self.assertTrue(any('recipe_summary' in item for item in compact))
+        self.assertLess(len(json.dumps({'models':compact,'details':details})),20000)
+        self.assertEqual(models,before)
+        inspect.assert_called_once_with('source.glb',None)
+
+    def test_candidate_recipe_is_not_duplicated_in_reference_details(self):
+        recipe = {'objects':[{'name':'root','kind':'empty'}], 'rigs':[]}
+        models = [{'path':'machine.glb','name':'Machine','prepared_assembly':recipe}]
+        with patch('codex_blender.asset_generation.inspect_reference',
+                   return_value={'path':'machine.glb','nodes':[],'recipe':recipe}):
+            compact, details = generation_context(SimpleNamespace(label='Machine',missing='Add panel'),models,None)
+        self.assertIn('prepared_assembly',compact[0])
+        self.assertNotIn('recipe',details[0])
+
 
 if __name__=='__main__':
     unittest.main()

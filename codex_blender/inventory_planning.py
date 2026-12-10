@@ -259,7 +259,7 @@ def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False, geomet
         changed = {key for key, value in previous.items() if key != 'repeat'
                    and (replacement is None or replacement.get(key) != value)}
         geometry_fields = {'kind','mesh','curve','asset','asset_nodes','color','metallic',
-                           'roughness','recolor','transmission','bevel'}
+                           'roughness','recolor','transmission','bevel','visible','opacity'}
         if replacement is not None and obj.name in geometry_repairs and changed <= geometry_fields:
             continue
         if changed == {'asset_nodes'} and old.get('missing') and obj.kind == 'model':
@@ -513,6 +513,13 @@ class InventorySession:
                 if fix.requirement:
                     row = hydrate_requirement(fix.requirement.model_dump(mode='json'), self.models)
                     old = entry['value']
+                    # A semantic gap with no replacement geometry is a request
+                    # to complete the existing asset, not permission to forget
+                    # its validated recipe and rebuild the entire character.
+                    if (isinstance(old, dict) and old.get('objects') and row.get('missing')
+                            and not row.get('objects') and not self._error(old)):
+                        for key in ('objects', 'rigs', 'required_links'):
+                            row[key] = deepcopy(old.get(key, []))
                     reused_recipe = _catalog_completion(old, row, self.models) if isinstance(old, dict) else ''
                     if reused_recipe:
                         row['required_links'].extend(deepcopy(link) for link in old.get('required_links', [])

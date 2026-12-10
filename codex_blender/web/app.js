@@ -5,6 +5,7 @@ import {pipelineProgress,renderPipeline} from './pipeline-progress.js';
 import {createPreferences} from './preferences.js';
 import {initAssetTransfer} from './asset-transfer.js';
 import {createAudioPreview} from './audio-preview.js';
+import {initCodexAccount} from './codex-account.js';
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -14,6 +15,7 @@ const S = {project:null, assets:[], projects:[], voices:[], page:'studio', tab:'
 let toastTimer;
 const preferences=createPreferences({$,api,toast,dimensions,getVoiceMode:()=>S.voiceMode});
 const audioPreview=createAudioPreview({$,onError:message=>toast(message,true)});
+const codexAccount=initCodexAccount({$,api,toast});
 function toast(message, error=false) { $('toast').textContent=message; $('toast').classList.toggle('error',error); $('toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').hidden=true,error?7000:3500); }
 const safe = fn => async (...args) => { try {await fn(...args);} catch(error) {toast(error.message,true);} };
 const fixedAudio={voice_volume:1.3,music_volume:0.03};
@@ -117,6 +119,7 @@ function showPage(page){
   $('breadcrumb').textContent={studio:'Video studio',assetgen:'Tạo asset từ ảnh',library:'Thư viện assets',history:'Lịch sử render',settings:'Cài đặt'}[page];
   if(page==='assetgen')safe(assetGenerator.load)();
   if(page==='library')safe(loadLibrary)(); if(page==='history')safe(loadHistory)();
+  if(page==='settings')codexAccount.load(true);
 }
 function updateMetrics(){
   const [w,h]=dimensions(), p=S.project, timing=p?.prompt_timing;
@@ -329,6 +332,7 @@ async function boot(){
   await preferences.load();
   showElevenlabsStatus(await api('/api/credentials/elevenlabs'));
   const data=await api('/api/bootstrap');Object.assign(S,{assets:data.assets,projects:data.projects,settings:data.settings,voices:data.voices,capabilities:data.capabilities||[]});
+  codexAccount.enable(S.capabilities.includes('codex_account'));
   $('shutdown-server').disabled=!S.capabilities.includes('shutdown_server');
   $('shutdown-server').title=S.capabilities.includes('shutdown_server')?'Tắt Studio và các tác vụ đang chạy':'Cần khởi động lại server một lần để bật nút Tắt server';
   $('connection-dot').classList.toggle('ready',data.blender_ready);$('connection-label').textContent=data.blender_ready?'Blender sẵn sàng':'Blender chưa sẵn sàng';
@@ -512,7 +516,7 @@ function renderPreparedAssets(){
   $('prepared-assets').innerHTML=items.map(r=>{
     const paths=[...new Set((r.objects||[]).filter(o=>o.kind==='model').map(o=>o.asset))];
     const repair=S.project?.asset_repairs?.[r.id];
-    const labels={planning:'Đang dựng',repairing:'Đang tự sửa',exporting:'Đang xuất và kiểm tra',publishing:'Đang lưu',failed:'Đã hết số lần tự sửa',blocked:'Cần xử lý lỗi hệ thống'};
+    const labels={planning:'Đang dựng',repairing:'Đang tự sửa',rebuilding:'Đang dựng bản thay thế',exporting:'Đang xuất và kiểm tra',publishing:'Đang lưu',failed:'Chưa có bản đạt kiểm tra',blocked:'Cần xử lý lỗi hệ thống'};
     const status=r.missing&&repair&&labels[repair.state]?`<br><small>${esc(labels[repair.state])} · lần ${esc(repair.attempt)}/${esc(repair.max_attempts)}</small>`:'';
     return `<p><strong>${esc(r.label)} × ${r.count}</strong><br>${r.missing?`Sẽ tự dựng: ${esc(r.missing)}`:paths.map(path=>esc(names.get(path)||path)).join(' · ')}${status}<br><small>${esc(r.reason)}</small></p>`;
   }).join('');

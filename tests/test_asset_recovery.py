@@ -250,6 +250,74 @@ class AssetRecoveryTests(unittest.TestCase):
         for name in ('assembly.json', 'result.json'):
             (Path(options['folder'])/name).write_text(json.dumps(recipe), encoding='utf-8')
 
+    def export_compiled_design(self, options, *args, **kwargs):
+        from codex_blender.component_reuse import primitive_key, reuse_prototype
+        self.exported(options)
+        recipe={key:options['design'][key] for key in ('rigs','component_repairs')}
+        recipe['objects']=[]
+        for data in options['design']['objects']:
+            key=primitive_key(data)
+            if key:
+                asset='generated/shared-geometry/'+key+'.glb'
+                glb(Path(options['output_root'])/asset)
+                data=reuse_prototype(data,asset)
+            recipe['objects'].append(data)
+        for name in ('assembly.json','result.json'):
+            (Path(options['folder'])/name).write_text(json.dumps(recipe),encoding='utf-8')
+
+    def test_failed_partial_repairs_automatically_construct_a_replacement(self):
+        self.partial_arrow()
+        before=(self.root/'reference.glb').read_bytes()
+        replacement=self.requirement.objects[1].model_copy(update={'kind':'cube','asset':None})
+        candidate=GeneratedAssembly(description='Replace the unsuitable source',objects=[replacement])
+        planner=Mock(side_effect=lambda *args,**kwargs:candidate.model_copy(deep=True))
+        with patch.object(recovery,'_run_export',side_effect=self.export_compiled_design) as export:
+            self.run_asset(planner)
+        self.assertEqual(planner.call_count,4)  # Three ordinary repairs, then reconstruction.
+        self.assertIn('reconstruction',planner.call_args.args[4])
+        self.assertTrue(self.state()['rebuild_phase'])
+        self.assertEqual(self.state()['rebuild_limit'],5)
+        self.assertEqual(self.state()['state'],'completed')
+        self.assertEqual(self.requirement.missing,'')
+        self.assertEqual((self.root/'reference.glb').read_bytes(),before)
+        export.assert_called_once()
+
+    def test_reconstruction_budget_survives_resume_after_persistent_interface_failure(self):
+        self.partial_arrow()
+        invalid=self.requirement.objects[1].model_copy(update={'parent':None})
+        candidate=GeneratedAssembly(description='Invalid interface',objects=[invalid])
+        planner=Mock(side_effect=lambda *args,**kwargs:candidate.model_copy(deep=True))
+        with patch.object(recovery,'_run_export') as export:
+            with self.assertRaises(recovery.AssetRepairExhausted):
+                self.run_asset(planner)
+            retry=Mock()
+            with self.assertRaises(recovery.AssetRepairExhausted):
+                self.run_asset(retry)
+        self.assertEqual(planner.call_count,5)
+        retry.assert_not_called()
+        export.assert_not_called()
+        self.assertEqual(self.state()['cycle_attempt'],5)
+        self.assertTrue(self.state()['rebuild_phase'])
+
+    def test_complete_staged_replacement_is_recovered_without_another_ai_call_or_export(self):
+        self.partial_arrow()
+        self.requirement.objects[1].asset_pivot=(0,0,.74)
+        replacement=self.requirement.objects[1].model_copy(update={'kind':'cube','asset':None})
+        candidate=GeneratedAssembly(description='Native replacement',objects=[replacement],
+            component_repairs=[{'name':'arrow_shaft','source':self.requirement.missing}])
+        self.draft.auto_repair=False
+        with patch.object(recovery,'_run_export',side_effect=self.export_compiled_design), \
+                patch.object(recovery,'_compiled_recipe_matches',return_value=False):
+            with self.assertRaises(recovery.AssetRepairExhausted):
+                self.run_asset(Mock(return_value=candidate))
+        planner=Mock()
+        with patch.object(recovery,'_run_export') as export:
+            self.run_asset(planner)
+        planner.assert_not_called()
+        export.assert_not_called()
+        self.assertEqual(self.state()['state'],'completed')
+        self.assertEqual(len(self.state()['recovered_exports']),1)
+
     def test_generation_retains_omitted_partial_objects_rig_pivots_and_links(self):
         before = self.partial_arrow()
         addition = GeneratedAssembly(reference_assets=['reference.glb'], description='Missing part only',

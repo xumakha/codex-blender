@@ -90,7 +90,7 @@ def bootstrap(request):
         command, error = None, str(exc)
     return JSONResponse({"application": "frame-studio", "server_revision": SERVER_REVISION, "settings": library.settings(), "assets": library.catalog(), "projects": studio.projects(),
                          "voices": voice_options(), "blender_ready": bool(command), "blender_error": error,
-                         "codex_available": codex_available, "capabilities": ["delete_project", "delete_project_frames", "shutdown_server", "named_video_downloads"]})
+                         "codex_available": codex_available, "capabilities": ["delete_project", "delete_project_frames", "shutdown_server", "named_video_downloads", "codex_account"]})
 
 
 async def shutdown_server(request):
@@ -164,6 +164,15 @@ async def elevenlabs_credentials(request):
     if request.method == 'DELETE':
         return JSONResponse(credentials.delete_elevenlabs())
     return JSONResponse(credentials.status())
+
+
+def codex_account(request):
+    from .codex_auth import auth
+    if request.method == 'POST':
+        return JSONResponse(auth.start(), status_code=202)
+    if request.method == 'DELETE':
+        return JSONResponse(auth.cancel())
+    return JSONResponse(auth.status(refresh=request.query_params.get('refresh') == '1'))
 
 
 async def project_collection(request):
@@ -392,6 +401,8 @@ async def lifespan(app):
     try:
         yield
     finally:
+        from .codex_auth import auth
+        await run_in_threadpool(auth.cancel)
         stop()
         project_cleanup.stop()
 
@@ -445,6 +456,7 @@ routes=[Route('/api/health',health),Route("/api/preferences",user_preferences,me
     Route("/api/projects/{pid}/render",render,methods=["POST"]),Route("/api/projects/{pid}/retry",retry_render,methods=["POST"]),Route("/api/projects/{pid}/export",export,methods=["POST"]),
     Route("/api/voice-preview",voice_preview,methods=["POST"]),Route("/api/uploads",uploads,methods=["POST"]),
     Route("/api/credentials/elevenlabs",elevenlabs_credentials,methods=["GET","POST","DELETE"]),
+    Route('/api/codex/account',codex_account,methods=['GET','POST','DELETE']),
     Route("/api/assets/file",asset_file),Route("/api/settings",configure,methods=["POST"]),Route("/api/folder-picker",folder_picker,methods=["POST"]),
     Route("/api/jobs",history),Route("/api/jobs/{jid}",job_detail),Route("/api/jobs/{jid}/{name}",job_artifact),
     Route("/api/import-job",import_job,methods=["POST"]),

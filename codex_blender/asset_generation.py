@@ -29,6 +29,9 @@ already support the action, return that existing assembly without newly generate
 Add primitive geometry only for an indispensable missing component, not cosmetic improvement.
 requirement.objects, rigs and required_links may describe an incomplete existing assembly.
 Retain its working parts, model paths, local transforms, rig and pivots while completing missing.
+For a retained assembly return ONLY changed/new objects and touched rigs/bones. The app merges
+omitted objects and bones locally before validation. Do not transcribe the unchanged assembly.
+When extending a bone's bindings include all its existing object bindings as well as new ones.
 Replace an existing part only when the missing brief explicitly identifies that part as defective.
 Declare each such change in component_repairs: name is its existing identifier, source is an exact
 excerpt from requirement.missing explaining the functional defect. Only geometry/material fields
@@ -150,7 +153,9 @@ def validate_generated(design,models,root):
 
 def generation_context(requirement,models,root):
     """Retrieve candidates for this requirement, with detailed references only once."""
-    from .asset_context import compact_model, select_models
+    from .asset_context import compact_model, select_models, model_index
+    import fnmatch
+    retained = getattr(requirement, 'objects', [])
     def words(text):
         text=unicodedata.normalize('NFKD',text.casefold().replace('đ','d'))
         return set(re.findall(r'[a-z0-9]+',''.join(c for c in text if not unicodedata.combining(c))))
@@ -182,6 +187,14 @@ def generation_context(requirement,models,root):
     included={model['path'] for model in compact}
     compact.extend(compact_model(known[name])
                    for name in sorted(required) if name in known and name not in included)
+    if retained:
+        # The requirement already carries its complete editable assembly. Other
+        # finished character recipes are alternatives, not dependencies of a
+        # small repair. Keep their searchable summaries, not duplicate rigs.
+        compact = [model_index(item) if item.get('prepared_assembly') else item for item in compact]
+        dependencies = [item for item in selected if item['path'] in required]
+        extras = [item for item in selected if item['path'] not in required and not item.get('prepared_assembly')]
+        selected = dependencies + extras[:max(0, 12-len(dependencies))]
     # Keep useful finished recipes available without copying every large,
     # unrelated assembly into a generation request. Their paths remain listed
     # and detailed inspection below still has its independent size budget.
@@ -207,6 +220,16 @@ def generation_context(requirement,models,root):
             # A broken reference should not prevent planning from other library models.
             continue
         detail['metadata']={k:v for k,v in detail.get('metadata',{}).items() if k in ('name','preview','dimensions')}
+        # A recipe appears in either the candidate list or the detailed record,
+        # never both. Retained recipes already live in requirement.objects/rigs.
+        if retained or any(item['path'] == model['path'] and item.get('prepared_assembly') for item in compact):
+            detail.pop('recipe', None)
+        selected_parts = [obj for obj in retained if obj.asset == model['path']]
+        if selected_parts and all(obj.asset_nodes for obj in selected_parts):
+            patterns = [pattern.casefold() for obj in selected_parts for pattern in obj.asset_nodes]
+            detail['nodes'] = [node for node in detail.get('nodes', []) if any(
+                fnmatch.fnmatchcase(node['name'].casefold(), pattern) or pattern in node['name'].casefold()
+                for pattern in patterns)]
         detail=rounded(detail)
         size=len(json.dumps(detail,ensure_ascii=False,separators=(',',':')))
         if size<=budget:

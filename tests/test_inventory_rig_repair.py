@@ -68,6 +68,23 @@ class InventoryRigRepairTests(unittest.TestCase):
         self.assertEqual(current, previous)
         self.assert_resume_reuses(result)
 
+    def test_semantic_gap_without_replacement_geometry_keeps_the_existing_assembly(self):
+        fixture = self.fixture
+        old = copy.deepcopy(fixture.good)
+        old['required_links'] = [{'child':'gear','parent':'drive_root'}]
+        session = InventorySession(fixture.pid, fixture.draft, fixture.root, fixture.models,
+                                   signature(fixture.draft), None)
+        session.capture_full(json.dumps({'requirements':[old],'constraints':[]}))
+        session.state['entries'][0]['issue'] = 'An additional moving component is needed.'
+        fixed = copy.deepcopy(old)
+        fixed.update(objects=[], rigs=[], required_links=[], missing='Add one movable component; keep the rig.')
+        session.capture_patch(json.dumps({'fixes':[{'token':'r0001','requirement':fixed}]}), {'r0001'})
+        self.assertFalse(session.batch_errors)
+        actual = session.state['entries'][0]['value']
+        for key in ('objects','rigs','required_links'):
+            self.assertEqual(actual[key], old[key])
+        self.assertEqual(actual['missing'], fixed['missing'])
+
     def test_completion_restores_omitted_valid_rig_components_and_links_even_when_missing_is_cleared(self):
         old = self.partial()
         fixed = copy.deepcopy(old)
