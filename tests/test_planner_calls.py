@@ -427,6 +427,22 @@ class PlannerCallsTests(unittest.TestCase):
         self.assertEqual(studio.read_project(self.pid)['draft'], self.draft.model_dump(mode='json'))
         self.assertEqual(studio.read_project(self.pid)['planner_usage']['calls'], 2)
 
+    def test_expanded_timeout_defers_to_smaller_inventory_work_before_model_fallback(self):
+        from codex_blender.inventory_planning import InventoryPatch
+        tasks = [({'unresolved_requirements': [{'token': 'r0001'}, {'token': 'r0002'}],
+                   'models': [{'path': 'one.glb'}]}, 1),
+                 ({'unresolved_requirements': [{'token': 'r0001'}],
+                   'models': [{'path': 'one.glb'}, {'path': 'two.glb'}]}, 1),
+                 ({'unresolved_requirements': [{'token': 'r0001'}],
+                   'models': [{'path': 'one.glb'}]}, 2)]
+        for task, expected_calls in tasks:
+            with self.subTest(task=task), \
+                 patch.object(director.subprocess, 'run', side_effect=subprocess.TimeoutExpired('codex', 180)) as worker:
+                with self.assertRaises(director.PlannerTimedOut):
+                    director.call_planner(self.pid, self.draft, self.root, InventoryPatch,
+                        task, 'Search this catalog.', 'assets-expanded', attempts=1)
+                self.assertEqual(worker.call_count, expected_calls)
+
     def test_stage_timeout_caps_the_global_wait_and_keeps_explicit_shorter_limit(self):
         for global_timeout,expected in [('1800',180),('30',30)]:
             with self.subTest(global_timeout=global_timeout), \

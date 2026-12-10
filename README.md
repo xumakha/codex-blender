@@ -312,6 +312,16 @@ Có thể đặt `CODEX_PLANNER_TIMEOUT_SECONDS` để thay đổi; giới hạn
 vẫn áp dụng nếu ngắn hơn. Khi hết giờ, tool dừng cả CLI con của đúng lượt gọi đó,
 giữ checkpoint và áp dụng cơ chế thử lại/chuyển model hiện có của bước tương ứng.
 Kiểm kê assets tự đổi model và thử lại tối đa một lần khi chưa nhận JSON hoàn chỉnh.
+Riêng `assets-expanded` chia trước các nhóm requirement lớn; nếu timeout, tool tự tách
+từng requirement rồi chia nhỏ trang model, giữ nguyên mỗi recipe/rig. Không gửi lại cùng
+khối lớn sang model thứ hai trước khi chia. Kết quả từng token/trang và phương án chia
+được lưu trong `inventory-state.json`; mở lại tiếp tục phần còn thiếu, kể cả mục chỉ
+được xác nhận giữ nguyên. Ngân sách tối đa bốn lần chia do timeout được giữ qua các lần
+mở lại với cùng thư viện. Tác vụ không thể chia nhỏ hơn vẫn được thử model khác một lần;
+lỗi dịch vụ kéo dài giữ checkpoint và báo lỗi, không coi thư viện đã được tìm xong.
+Đầu vào tra cứu dùng tóm tắt cho các mục được giữ, bỏ giá trị mặc định có thể khôi phục
+chính xác. `unchanged_tokens` giữ nguyên mục chưa hoàn tất khi trang model không giúp
+bổ sung; bản sửa chỉ cần gửi component thay đổi hoặc đường dẫn `recipe_asset`.
 Khi ứng viên có assembly sẵn (dù thư viện nhỏ), kiểm kê dùng đường dẫn tham chiếu; tool nạp nguyên component,
 rig, pivot và liên kết từ thư viện, tránh yêu cầu AI chép lại assembly đã có.
 

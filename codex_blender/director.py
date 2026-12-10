@@ -407,6 +407,12 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
     timed_out_model = None
     retry_timeout = (model.__name__ in {'ShotVisualRepair', 'PreviewReview', 'UnityShotRepair', 'UnityQualityReview'}
                      or stage.startswith(('screenplay', 'shot-', 'unity-layout', 'assets')))
+    if stage == 'assets-expanded' and (len(task.get('unresolved_requirements', [])) > 1
+                                      or len(task.get('models', [])) > 1):
+        # Inventory owns durable, smaller retries for this work. A second model
+        # with the same oversized task only spends another full timeout first.
+        # An indivisible token/recipe still gets the normal model fallback.
+        retry_timeout = False
     if stage.startswith('shot-') and task.get('prepared_requirements'):
         from .planner_policy import compact_scene_context
         task = compact_scene_context(task)

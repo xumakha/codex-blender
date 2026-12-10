@@ -350,7 +350,8 @@ class AssetPreparationTests(unittest.TestCase):
             if stage=='assets-expanded':
                 unresolved=task['unresolved_requirements']
                 self.assertEqual(len(unresolved),1)
-                self.assertEqual(unresolved[0]['requirement'],missing.requirements[0].model_dump(mode='json'))
+                self.assertEqual(type(missing.requirements[0]).model_validate(unresolved[0]['requirement']),
+                                 missing.requirements[0])
                 value=model(fixes=[{'token':unresolved[0]['token'],'requirement':unresolved[0]['requirement']}])
             return planner_result(value,validate,kwargs)
         def generate(*args):

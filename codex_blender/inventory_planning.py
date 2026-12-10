@@ -12,6 +12,7 @@ from .planner_input import input_bytes, task_json
 from .asset_preparation import (AssetPreparation, PreparedRequirement, POLICY_VERSION, PREPARE,
                                 check_models, fingerprint, validate_preparation, validate_requirement)
 from .jobs import write_json
+from .inventory_recipes import RecipeRequirement, RECIPE_PREPARE, hydrate_requirement, recipe_catalog
 from .models import Model, Object, Rig, Camera, validate_objects, validate_rigs
 from .process_control import checkpoint
 from .progress import update as progress
@@ -19,6 +20,8 @@ from .progress import update as progress
 
 AUDIT_VERSION = 1
 RECIPE_RETRIEVAL_BYTES = 48_000
+EXPANDED_REQUIREMENT_BYTES = 12_000
+EXPANDED_TIMEOUT_RECOVERIES = 4
 
 
 class InventorySelection(Model):
@@ -36,7 +39,7 @@ useful paths from this page, or [] if none are suitable. No code or tools. JSON 
 
 class RequirementFix(Model):
     token: str
-    requirement: PreparedRequirement | None = None
+    requirement: RecipeRequirement | None = None
     constraint: str = ''
 
 
@@ -54,6 +57,7 @@ class InventoryPatch(Model):
     fixes: list[RequirementFix] = Field(default_factory=list, max_length=200)
     transfers: list[ComponentTransfer] = Field(default_factory=list, max_length=100)
     constraints: list[str] = Field(default_factory=list, max_length=100)
+    unchanged_tokens: list[str] = Field(default_factory=list, max_length=200)
 
 
 class InventoryIssue(Model):
@@ -88,10 +92,16 @@ object (subtree root), parent (existing destination component), and explicit LOC
 rotation (degrees), scale relative to that parent. The app moves all descendants together,
 preserving their geometry and local pivots and the destination's existing assembly.
 Do not also return a fix for either endpoint of a transfer in the same response.
-For unresolved geometry search the supplied current catalog. If nothing suitable exists, return
-the same requirement and missing brief unchanged. Do not redesign already completed assemblies.
+For unresolved geometry search the supplied current catalog. If nothing suitable exists, use
+unchanged_tokens as described below. Do not redesign already completed assemblies.
 The supplied catalog may be one page of a larger library. Existing valid model paths and recipe
 dependencies may belong to other pages. The app searches remaining pages for unresolved geometry.
+For unresolved_requirements ONLY, put tokens with no suitable completion on this catalog page in
+unchanged_tokens. The app retains their exact assemblies and missing briefs locally. Do NOT copy
+their objects or rigs into fixes. Every requested token must occur once, in fixes, transfers or
+unchanged_tokens. Never use unchanged_tokens for invalid_requirements or semantic defects.
+For a changed partial assembly, return only new/changed objects and rigs in its requirement;
+the app merges omitted working components, bones and required_links locally before validation.
 '''
 
 AUDIT = '''Audit EVERY physical detail and action in the complete prompt against the retained
@@ -127,6 +137,13 @@ def _summary(row):
         'rigs': [{'name': rig.get('name'), 'root': rig.get('root'),
                   'bones': [bone.get('name') for bone in rig.get('bones', [])]}
                  for rig in row.get('rigs', []) if isinstance(rig, dict)]}
+
+
+def _lookup_summary(row):
+    # Expanded lookup cannot edit these rows. Their identity and scope are
+    # sufficient context; keep their geometry and rigs authoritative on disk.
+    return {key: row.get(key) for key in ('id', 'label', 'source', 'role', 'count', 'missing')} | {
+        'component_count': len(row.get('objects', [])), 'rigged': bool(row.get('rigs'))}
 
 
 def _catalog_completion(old, fixed, models):
@@ -446,15 +463,26 @@ class InventorySession:
             self._constraints(value.get('constraints', []))
             self.save()
 
-    def capture_patch(self, raw, targets):
+    def capture_patch(self, raw, targets, *, allow_unchanged=False):
         data = json.loads(raw)
         if not isinstance(data, dict) or not isinstance(data.get('fixes', []), list):
             raise ValueError('Bản sửa kiểm kê cần danh sách fixes.')
         self.batch_errors = []
         self.applied = set()
+        unchanged = data.get('unchanged_tokens', [])
+        if not isinstance(unchanged, list) or any(not isinstance(token, str) for token in unchanged):
+            raise ValueError('unchanged_tokens cần danh sách token.')
+        unchanged_counts = Counter(unchanged)
         transfer_tokens = set()
+        transfer_claims = {token for item in data.get('transfers', []) if isinstance(item, dict)
+                           for token in (item.get('source_token'), item.get('destination_token'))
+                           if isinstance(token, str)} if isinstance(data.get('transfers', []), list) else set()
         if data.get('transfers'):
             try:
+                if not isinstance(data['transfers'], list):
+                    raise ValueError('transfers cần danh sách thao tác.')
+                if transfer_claims & unchanged_counts.keys():
+                    raise ValueError('Không đồng thời chuyển và giữ nguyên cùng token.')
                 transfer_tokens = self.transfer_components(data['transfers'], targets)
                 self.applied.update(transfer_tokens)
             except ValueError as exc:
@@ -463,18 +491,27 @@ class InventorySession:
         counts = Counter(fix['token'] for fix in fixes
                          if isinstance(fix, dict) and isinstance(fix.get('token'), str))
         by_token = {entry['token']: entry for entry in self.state['entries']}
+        for token, count in unchanged_counts.items():
+            entry = by_token.get(token, {})
+            row = entry.get('value')
+            if (not allow_unchanged or token not in targets or count != 1 or token in counts or token in transfer_claims
+                    or not isinstance(row, dict) or not row.get('missing')
+                    or entry.get('issue') or self._error(row)):
+                self.batch_errors.append('Chỉ giữ nguyên đúng một lần token chưa hoàn tất nhưng hợp lệ đang được tra cứu.')
+            else:
+                self.applied.add(token)
         for item in fixes:
             try:
                 fix = RequirementFix.model_validate(item)
                 if fix.token in transfer_tokens:
                     raise ValueError('Không sửa lại endpoint đã chuyển component trong cùng bản sửa.')
-                if fix.token not in targets or counts[fix.token] != 1:
+                if fix.token not in targets or counts[fix.token] != 1 or fix.token in unchanged_counts:
                     raise ValueError('Bản sửa chỉ được thay đúng token đang lỗi, không đụng mục đã giữ.')
                 if bool(fix.requirement) == bool(fix.constraint.strip()):
                     raise ValueError('Mỗi fix cần requirement hoặc constraint, không đồng thời cả hai.')
                 entry = by_token[fix.token]
                 if fix.requirement:
-                    row = fix.requirement.model_dump(mode='json')
+                    row = hydrate_requirement(fix.requirement.model_dump(mode='json'), self.models)
                     old = entry['value']
                     reused_recipe = _catalog_completion(old, row, self.models) if isinstance(old, dict) else ''
                     if reused_recipe:
@@ -661,8 +698,9 @@ class InventorySession:
             if not remaining_models:
                 break
             context = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION,
-                       'unresolved_requirements': pending,
-                       'retained_requirements': [_summary(entry['value']) for entry in self.parts()[0]
+                       'unresolved_requirements': [{**item, 'requirement': _lookup_summary(item['requirement'])}
+                                                   for item in pending],
+                       'retained_requirements': [_lookup_summary(entry['value']) for entry in self.parts()[0]
                                                  if entry['token'] not in tokens]}
             models = self.search_pages(remaining_models, context)[0]
             remaining_models = remaining_models[len(models):]
@@ -674,13 +712,13 @@ class InventorySession:
                 continue
             chosen = self.retrieve(models, context)
             if chosen:
-                for batch in catalog_batches(chosen, context):
+                for batch in catalog_batches(recipe_catalog(chosen), context):
                     active = {entry['token']:entry['value'] for entry in self.parts()[0] if entry['value'].get('missing')}
                     current = [{**item,'requirement':active[item['token']],
                                 'error':active[item['token']]['missing']}
                                for item in pending if item['token'] in active]
                     if current:
-                        self.repair_batch(current, expanded=True, models=batch)
+                        self.expanded_batch(current, batch)
             search = self.state['expanded_search']
             search['pages'][key] = sorted(done | {item['token'] for item in pending})
             search['paths'][key] = sorted(paths)
@@ -688,7 +726,63 @@ class InventorySession:
         self.state['searched_library'] = self.library_key
         self.save()
 
-    def repair_batch(self, targets=None, *, expanded=False, models=None):
+    def expanded_batch(self, targets, models):
+        """Shrink timed-out work, retaining each token/page result across resume."""
+        from .director import PlannerTimedOut
+        checkpoint(self.pid)
+        search = self.state['expanded_search']
+        work = search.setdefault('batches', {}).setdefault(fingerprint(models), {'completed': []})
+        completed = set(work['completed'])
+        active = {entry['token']: entry['value'] for entry in self.parts()[0]
+                  if entry['value'].get('missing')}
+        pending = [{**item, 'requirement': active[item['token']], 'error': active[item['token']]['missing']}
+                   for item in targets if item['token'] in active and item['token'] not in completed]
+        if not pending:
+            return
+
+        def remember(tokens):
+            completed.update(tokens)
+            work['completed'] = sorted(completed)
+            self.save()
+
+        # Bound likely output work before the first request. Never split a rig
+        # or truncate a recipe; each requirement remains a complete local unit.
+        if len(pending) > 1 and sum(input_bytes(task_json(item['requirement']))
+                                    for item in pending) > EXPANDED_REQUIREMENT_BYTES:
+            work['single_targets'] = True
+            self.save()
+        if work.get('single_targets') and len(pending) > 1:
+            for item in pending:
+                self.expanded_batch([item], models)
+            remember(item['token'] for item in pending)
+            return
+        if work.get('split_models') and len(models) > 1:
+            middle = len(models)//2
+            for batch in (models[:middle], models[middle:]):
+                self.expanded_batch(pending, batch)
+            remember(item['token'] for item in pending)
+            return
+        try:
+            self.repair_batch(pending, expanded=True, models=models, on_applied=remember)
+        except PlannerTimedOut:
+            checkpoint(self.pid)  # An explicit user pause always wins over recovery.
+            strategy = 'single_targets' if len(pending) > 1 else (
+                'split_models' if len(models) > 1 else '')
+            recoveries = search.get('timeout_recoveries', 0)
+            if not strategy or recoveries >= EXPANDED_TIMEOUT_RECOVERIES:
+                raise
+            search['timeout_recoveries'] = recoveries+1
+            work[strategy] = True
+            self.save()  # Persist the smaller plan BEFORE retrying it.
+            with (self.folder/'planning.log').open('a', encoding='utf-8') as log:
+                log.write(f'\nExpanded lookup recovery: {strategy}; targets={len(pending)}, '
+                          f'models={len(models)}, recovery={recoveries+1}/{EXPANDED_TIMEOUT_RECOVERIES}; '
+                          'completed token/page results retained.\n')
+            self.expanded_batch(pending, models)
+            return
+        remember(item['token'] for item in pending)
+
+    def repair_batch(self, targets=None, *, expanded=False, models=None, on_applied=None):
         _, invalid = self.parts()
         pending = targets if targets is not None else invalid
         budget = 1+(self.draft.max_repair_attempts if self.draft.auto_repair else 0) if expanded else (
@@ -699,15 +793,18 @@ class InventorySession:
             checkpoint(self.pid)
             requested = {item['token'] for item in pending}
             candidates = models if expanded else self.repair_models(pending)
+            summary = _lookup_summary if expanded else _summary
+            compact_pending = [{**item, 'requirement': PreparedRequirement.model_validate(item['requirement']).model_dump(
+                mode='json', exclude_defaults=True)} for item in pending] if expanded else pending
             task = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION,
-                    'unresolved_requirements' if expanded else 'invalid_requirements': pending,
-                    'retained_requirements': [_summary(entry['value']) for entry in self.parts()[0]
+                    'unresolved_requirements' if expanded else 'invalid_requirements': compact_pending,
+                    'retained_requirements': [summary(entry['value']) for entry in self.parts()[0]
                                               if entry['token'] not in requested]}
             if attempt:
                 task['repair_feedback'] = {'repair_attempt': attempt, 'error': '; '.join(self.batch_errors)[:20000]}
             # Repairs use relevant candidates; a later expanded lookup visits
             # every library page if geometry remains unresolved.
-            task['models'] = candidates if expanded else catalog_batches(self.retrieve(candidates, task), task)[0]
+            task['models'] = recipe_catalog(candidates) if expanded else catalog_batches(self.retrieve(candidates, task), task)[0]
             self.batch_errors = []
             self.applied = set()
             captured = False
@@ -715,16 +812,20 @@ class InventorySession:
             def capture(raw):
                 nonlocal captured
                 captured = True
-                self.capture_patch(raw, requested)
+                self.capture_patch(raw, requested, allow_unchanged=expanded)
+                if on_applied:
+                    on_applied(self.applied)
 
             def valid(value):
                 remaining = requested & {item['token'] for item in self.parts()[1]}
-                supplied = {fix.token for fix in value.fixes} | {t.source_token for t in value.transfers}
+                supplied = ({fix.token for fix in value.fixes} | {t.source_token for t in value.transfers}
+                            | set(value.unchanged_tokens))
                 if self.batch_errors or remaining or requested-supplied or requested-self.applied:
                     raise ValueError('; '.join(self.batch_errors) or 'Chưa sửa đủ các mục được yêu cầu.')
                 self.preparation()
             try:
-                result = self.planner(self.pid, self.draft, self.root, InventoryPatch, task, PATCH,
+                result = self.planner(self.pid, self.draft, self.root, InventoryPatch, task,
+                    PATCH + RECIPE_PREPARE if expanded else PATCH,
                     'assets-expanded' if expanded else 'assets-repair', valid, attempts=1, on_response=capture)
                 # Test/custom planners can return validated values without an output callback.
                 if not captured:
