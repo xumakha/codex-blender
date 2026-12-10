@@ -22,7 +22,7 @@ from .library import KINDS
 
 LOGGER = logging.getLogger(__name__)
 ASSET_FOLDER = Path('Assets/FrameStudio/Library')
-SUFFIXES = set(KINDS) | {'.json', '.md', '.txt'}
+SUFFIXES = set(KINDS) | {'.json', '.md', '.txt', '.fbx'}
 
 
 def _read(path, default):

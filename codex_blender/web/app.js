@@ -6,6 +6,7 @@ import {createPreferences} from './preferences.js';
 import {initAssetTransfer} from './asset-transfer.js';
 import {createAudioPreview} from './audio-preview.js';
 import {initCodexAccount} from './codex-account.js';
+import {initOptionalIntegrations} from './optional-integrations.js';
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -16,11 +17,12 @@ let toastTimer;
 const preferences=createPreferences({$,api,toast,dimensions,getVoiceMode:()=>S.voiceMode});
 const audioPreview=createAudioPreview({$,onError:message=>toast(message,true)});
 const codexAccount=initCodexAccount({$,api,toast});
+const optionalIntegrations=initOptionalIntegrations({$,api,toast});
 function toast(message, error=false) { $('toast').textContent=message; $('toast').classList.toggle('error',error); $('toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').hidden=true,error?7000:3500); }
 const safe = fn => async (...args) => { try {await fn(...args);} catch(error) {toast(error.message,true);} };
 const fixedAudio={voice_volume:1.3,music_volume:0.03};
 const numeric=['max-repair-attempts','fps','samples','rate','voice-volume','music-volume'];
-const generationFields=['generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
+const generationFields=['generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts','use-mixamo','use-gemini-textures'];
 const fields=[...generationFields,'renderer','title','prompt','fps','samples','voice-id','voice-file','narration','rate','music','duck-music','subtitles'];
 function key(id){return id.replaceAll('-','_');}
 function markDirty(){ S.dirty=true; $('save-state').textContent='Chưa lưu'; renderAssetPreparation(); }
@@ -50,6 +52,8 @@ function updateGenerationSettings(){
   $('local-video-controls').hidden=!local;
   $('ai-generation-controls').hidden=local;
   for(const id of ['asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'])$(id).disabled=busy()||local;
+  const preparedUnity=$('generation-workflow').value==='prepared'&&$('renderer').value==='unity'&&$('asset-generation-mode').value!=='full_ai';
+  for(const id of ['use-mixamo','use-gemini-textures'])$(id).disabled=busy()||!preparedUnity;
   $('asset-mode-description').textContent={auto:'Dùng tài nguyên phù hợp và tự dựng phần còn thiếu.',full_ai:'Tự dựng toàn bộ vật thể bằng Blender.',library_first:'Ưu tiên các model phù hợp trong thư viện và tự dựng khi cần.'}[$('asset-generation-mode').value];
   $('max-repair-attempts').disabled=busy()||local||!$('auto-repair').checked;
 }
@@ -120,6 +124,7 @@ function showPage(page){
   if(page==='assetgen')safe(assetGenerator.load)();
   if(page==='library')safe(loadLibrary)(); if(page==='history')safe(loadHistory)();
   if(page==='settings')codexAccount.load(true);
+  if(page==='settings')optionalIntegrations.load();
 }
 function updateMetrics(){
   const [w,h]=dimensions(), p=S.project, timing=p?.prompt_timing;
@@ -333,6 +338,7 @@ async function boot(){
   showElevenlabsStatus(await api('/api/credentials/elevenlabs'));
   const data=await api('/api/bootstrap');Object.assign(S,{assets:data.assets,projects:data.projects,settings:data.settings,voices:data.voices,capabilities:data.capabilities||[]});
   codexAccount.enable(S.capabilities.includes('codex_account'));
+  optionalIntegrations.enable(S.capabilities.includes('optional_integrations'));
   $('shutdown-server').disabled=!S.capabilities.includes('shutdown_server');
   $('shutdown-server').title=S.capabilities.includes('shutdown_server')?'Tắt Studio và các tác vụ đang chạy':'Cần khởi động lại server một lần để bật nút Tắt server';
   $('connection-dot').classList.toggle('ready',data.blender_ready);$('connection-label').textContent=data.blender_ready?'Blender sẵn sàng':'Blender chưa sẵn sàng';
@@ -349,7 +355,7 @@ async function boot(){
   const page=location.hash.slice(1);if(['studio','assetgen','library','history','settings'].includes(page))showPage(page);
   S.poll=setInterval(poll,2500);
 }
-for(const id of fields){$(id).addEventListener('input',()=>{markDirty();updateMetrics();if(generationFields.includes(id))updateGenerationSettings();if(['music','voice-file','voice-id'].includes(id))updateAudio();});}
+for(const id of fields){$(id).addEventListener('input',()=>{markDirty();updateMetrics();if(generationFields.includes(id)||id==='renderer')updateGenerationSettings();if(['music','voice-file','voice-id'].includes(id))updateAudio();});}
 $('scene-json').addEventListener('input',markDirty);
 for(const id of ['aspect','resolution'])$(id).addEventListener('change',()=>{if(id==='aspect'&&$('resolution').value==='custom')$('resolution').value='draft';markDirty();updateMetrics();});
 $('new-project').onclick=()=>{

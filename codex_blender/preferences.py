@@ -7,7 +7,7 @@ from .jobs import write_json
 LOCK=threading.RLock()
 VIDEO_FIELDS={'renderer','fps','width','height','samples','font','music','music_volume','voice_mode','voice_id',
               'voice_file','rate','voice_volume','duck_music','generation_workflow','asset_generation_mode',
-              'cache_reusable_assets','auto_repair','max_repair_attempts'}
+              'cache_reusable_assets','auto_repair','max_repair_attempts','use_mixamo','use_gemini_textures'}
 UI_FIELDS={'aspect','resolution','assetgen-mode','assetgen-limit','assetgen-style'}
 
 def read():

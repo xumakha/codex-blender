@@ -181,6 +181,8 @@ def bake(item, assets):
                 'rigs': {rig['name']: [bone['name'] for bone in rig['bones']] for rig in item['rigs']}}
     write_json(output.with_name('assembly.json'), {'objects': item['objects'], 'rigs': item['rigs']})
     write_json(output.with_suffix('.unity.json'), metadata)
+    if item.get('save_blend'):
+        bpy.ops.wm.save_as_mainfile(filepath=str(output.with_suffix('.blend')))
     print('Unity reusable asset:', item['name'], str(output), flush=True)
 
 

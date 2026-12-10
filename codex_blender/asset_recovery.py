@@ -243,7 +243,8 @@ def _record_source_design(folder, design):
     path = folder/'source-design.json'
     value = design.model_dump(mode='json')
     if path.exists():
-        if _read_json(path) != value:
+        from .asset_generation import GeneratedAssembly
+        if GeneratedAssembly.model_validate(_read_json(path)).model_dump(mode='json') != value:
             raise ValueError('Source design của asset đã xuất không khớp checkpoint')
     else:
         write_json(path, value)

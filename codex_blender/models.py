@@ -263,6 +263,18 @@ class NodeTrack(Model):
     keyframes: list[Keyframe] = Field(min_length=1, max_length=100)
 
 
+class AnimationClipUse(Model):
+    object: str = Field(min_length=1,max_length=100)
+    clip: str = Field(pattern=r'^[a-f0-9]{24}$')
+    start: Number = Field(default=0,ge=0)
+    end: Number = Field(gt=0,le=MAX_DURATION)
+    offset: Number = Field(default=0,ge=0)
+    speed: Number = Field(default=1,ge=.1,le=4)
+    loop: bool = True
+    rig: str | None = None
+    humanoid_bones: dict[str,str] = Field(default_factory=dict,max_length=60)
+
+
 class ShotDesign(Model):
     background: Color = "#101828"
     floor: Color = "#202C40"
@@ -276,6 +288,7 @@ class ShotDesign(Model):
     element_bindings: list[ElementBinding] = Field(default_factory=list, max_length=60)
     assembly_motions: list[AssemblyMotion] = Field(default_factory=list,max_length=30)
     node_tracks: list['NodeTrack'] = Field(default_factory=list, max_length=500)
+    animation_clips: list[AnimationClipUse] = Field(default_factory=list,max_length=60)
 
     @model_validator(mode='after')
     def resolve_motions(self):

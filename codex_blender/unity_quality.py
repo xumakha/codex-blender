@@ -203,9 +203,10 @@ def visual_key(scene, root):
     """Audio text/settings do not invalidate unchanged visual work; retiming does."""
     from .unity_backend import compile_packet
     packet = compile_packet(scene, root)
-    shots = [{key: shot.get(key) for key in ('duration','background','ambient','lights','camera','objects','node_tracks')}
+    shots = [{key: shot.get(key) for key in ('duration','background','ambient','lights','camera','objects','node_tracks','animation_clips')}
              for shot in packet['shots']]
     for shot in shots:
+        if not shot.get('animation_clips'):shot.pop('animation_clips',None)
         # An empty annotation preserves the historical visual identity.
         if not shot.get('camera',{}).get('subjects'):
             shot.get('camera',{}).pop('subjects',None)
@@ -255,7 +256,7 @@ def layouts_from_scene(scene, catalog):
                 raise ValueError('Unity quality review needs prepared model assemblies: '+obj.name)
         layouts.append(UnityLayout(shot_index=index,background=shot.background,ambient=shot.ambient,
             lights=shot.lights,camera=shot.camera,placements=placements,node_tracks=shot.node_tracks,
-            labels=labels,bindings=shot.bindings))
+            labels=labels,bindings=shot.bindings,animation_clips=shot.animation_clips))
     return UnityLayouts(shots=layouts)
 
 

@@ -4,7 +4,7 @@ import json
 from pydantic import Field
 
 from .models import (Model, Vec3, Color, Keyframe, Camera, AreaLight, NodeTrack,
-                     ActionBinding, Object, Shot, SceneSpec)
+                     ActionBinding, Object, Shot, SceneSpec, AnimationClipUse)
 from .jobs import write_json
 from .unity_layout_cache import (REVISION as CONTEXT_REVISION, LayoutContracts, brief_contract,
                                  layout_key, save_layout_checkpoint)
@@ -37,6 +37,7 @@ class UnityLayout(Model):
     camera: Camera
     placements: list[Placement] = Field(min_length=1, max_length=60)
     node_tracks: list[NodeTrack] = Field(default_factory=list, max_length=150)
+    animation_clips: list[AnimationClipUse] = Field(default_factory=list,max_length=60)
     labels: list[Label] = Field(default_factory=list, max_length=20)
     bindings: list[ActionBinding] = Field(default_factory=list, max_length=40)
 
@@ -95,6 +96,10 @@ def apply_compositions(layouts, repaired, catalog):
 
 INSTRUCTIONS = '''Plan camera, placement and motion for the supplied storyboard shots using the supplied
 finished reusable assemblies. Unity, not Blender, assembles and renders the scenes. Return JSON only.
+Use only verified entries in available_animation_clips when that optional catalog is supplied.
+animation_clips select an exact clip id, placement, interval and explicit humanoid_bones mapping
+from Humanoid roles to the real rig_geometry bones. Otherwise retain ordinary node animation.
+Do not animate mapped bones with node tracks at the same time. Root motion stays in placement keys.
 No tools, scripts or code. Do not rebuild the component geometry or enumerate every part as an object.
 Each placement references ONE requirement and instantiates its existing asset hierarchy and rig.
 Include every requirement in each shot's required list. Reuse original identity and geometry.
@@ -198,11 +203,13 @@ def build_scene(layouts, plan, catalog, draft):
                 raise ValueError(f'Shot {layout.shot_index}: invalid Unity action binding interval or object')
             candidates = [track.keyframes for track in layout.node_tracks if track.object in binding.objects]
             candidates += [item.keyframes for item in objects if item.name in binding.objects]
-            if not any(any(binding.start - .001 <= key.time <= binding.end + .001 for key in keys) for keys in candidates):
+            clip_motion=any(use.object in binding.objects and max(use.start,binding.start)<min(use.end,binding.end)
+                            for use in layout.animation_clips)
+            if not clip_motion and not any(any(binding.start - .001 <= key.time <= binding.end + .001 for key in keys) for keys in candidates):
                 raise ValueError('Unity action binding needs explicit motion/visibility keyframes')
         shots.append(Shot(**brief.model_dump(), objects=objects, rigs=[], ground=False,
             background=layout.background, floor=layout.background, ambient=layout.ambient,
-            lights=layout.lights, camera=layout.camera, node_tracks=layout.node_tracks,
+            lights=layout.lights, camera=layout.camera, node_tracks=layout.node_tracks, animation_clips=layout.animation_clips,
             bindings=layout.bindings, element_bindings=[],
             prepared_placements={placement.name: placement.requirement for placement in layout.placements}))
     scene = SceneSpec(renderer='unity', title=plan.title, project_name=plan.project_name,
@@ -382,6 +389,10 @@ def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_re
     except (OSError, ValueError):
         old_catalog = {}
     catalog = prepare(preparation.requirements, root, path / 'unity-preparation')
+    if draft.use_gemini_textures:
+        from .gemini_textures import enhance
+        from .process_control import checkpoint
+        catalog=enhance(catalog,root,path/'unity-preparation',enabled=True,checkpoint=lambda:checkpoint(pid))
     compact = {key: {name: item[name] for name in ('name', 'bounds', 'nodes', 'rigs', 'spatial', 'rig_geometry')}
                for key, item in catalog.items()}
     for key, item in catalog.items():
@@ -393,6 +404,9 @@ def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_re
                 'required': sorted({e.requirement_id for e in shot.elements
                                     if e.requirement_id and e.construction != 'overlay'})}
                 for i, shot in enumerate(plan.shots)]}
+    if draft.use_mixamo:
+        from .mixamo import catalog as animation_catalog
+        task['available_animation_clips']=animation_catalog()['clips']
     studio.save_project(pid, planning_detail='Unity: kiểm tra và chuẩn bị bố cục theo từng cảnh')
     layout_path = path / 'unity-layout.json'
     context_path = path/'unity-layout-context.json'

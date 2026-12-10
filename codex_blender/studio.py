@@ -40,6 +40,8 @@ class Draft(Model):
     cache_reusable_assets: bool = True
     auto_repair: bool = True
     max_repair_attempts: int = Field(default=3, ge=0)
+    use_mixamo: bool = False
+    use_gemini_textures: bool = False
     allow_custom_geometry: Literal[True] = True
     require_registered_assets: Literal[False] = False
     require_reference_images: Literal[False] = False

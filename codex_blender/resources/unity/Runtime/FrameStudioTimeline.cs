@@ -24,6 +24,7 @@ namespace FrameStudio
         }
 
         public List<Binding> bindings = new List<Binding>();
+        public List<FrameStudioClipPlayer> clipPlayers = new List<FrameStudioClipPlayer>();
         public Camera sceneCamera;
         [TextArea] public string cameraJson;
         public float duration;
@@ -79,6 +80,7 @@ namespace FrameStudio
 
         public void Sample(float at)
         {
+            foreach (var player in clipPlayers) if (player) player.RestorePose();
             time = Mathf.Clamp(at, 0, duration);
             opacities.Clear();
             foreach (var binding in bindings)
@@ -109,6 +111,7 @@ namespace FrameStudio
                     if (opacities.TryGetValue(cursor, out var localAlpha)) alpha *= localAlpha;
                 ApplyOpacity(renderer, alpha);
             }
+            foreach (var player in clipPlayers) if (player) player.Sample(time);
             ApplyCamera(time);
             if (sceneCamera)
                 foreach (var text in GetComponentsInChildren<TextMesh>(true))

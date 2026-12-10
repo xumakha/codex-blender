@@ -8,6 +8,37 @@ Render ưu tiên GPU cho cả Cycles và khử nhiễu. Khi GPU hỗ trợ, dùn
 
 ## Giao diện tạo video — Frame Studio
 
+### Unity, Mixamo và texture Gemini tùy chọn
+
+Unity MCP kết nối project đã cấu hình; bộ runtime có thêm `unity-scene-authoring` và
+`unity-humanoid-animation`. Skill Codex đi cùng repo tại
+[.agents/skills/unity-frame-studio/SKILL.md](.agents/skills/unity-frame-studio/SKILL.md).
+
+Trong **Cài đặt → Mixamo**, nhập FBX đã tải từ tài khoản Mixamo của bạn. Unity tạo và
+kiểm tra Humanoid Avatar, xuất catalog clip, rồi planner có thể chọn clip theo hành động
+khi bật **Ưu tiên clip Mixamo/Humanoid** trong **Chế độ tạo Assets**. Rig procedural cần
+mapping rõ ràng từ vai trò Humanoid tới xương thật. Clip được lấy mẫu theo thời gian tuyệt
+đối bằng Playables, giữ chuyển động root trong placement; xương do clip điều khiển không
+được nhận node track trùng. Khi chưa có clip phù hợp, dùng chuyển động đã có.
+
+Trong **Cài đặt → Nano Banana 3**, có công tắc dịch vụ Gemini, lưu/xóa key, kiểm tra kết nối,
+kiểu texture `photogrammetry`/`splats` và đầu ra 1K/2K/4K/8K. Chọn thêm **Hỗ trợ texture + UV**
+cho dự án cần dùng. Đây là tạo texture trên mesh hiện có: Blender tạo UV và atlas màu gốc,
+Gemini tạo atlas chi tiết, rồi Blender ghép texture vào bản GLB/BLEND và component recipe mới,
+giữ nguyên rig, trục xương và nguồn cũ. Từ khóa không thay thế một khâu tái dựng hình học 3D.
+Đầu ra 8K có bước nâng độ phân giải của model; metadata ghi kích thước ảnh thực nhận.
+
+**Gemini không phải phụ thuộc bắt buộc.** Tắt công tắc, thiếu key, hết quota, lỗi mạng hoặc
+lỗi bước UV/texture đều quay về asset/vật liệu gốc và tiếp tục luồng dựng thông thường.
+Key nằm trong `studio-data/gemini-credentials.json` đã được Git bỏ qua, tách biệt với key
+ElevenLabs; không đưa vào project JSON hay phản hồi giao diện. Không commit key vào repo.
+
+Kiểm tra: `python -m unittest tests.test_gemini tests.test_mixamo`; kiểm tra Blender thật
+bằng `python scripts/qa_optional_textures.py` (fixture offline) hoặc thêm `--live` để yêu cầu
+một texture Gemini 1K. `scripts/qa_optional_integrations_browser.py` dùng API giả lập để
+kiểm tra giao diện. `scripts/qa_unity_humanoid.cs` là method body cho Unity MCP execute_code,
+dùng asset mẫu Timeline trong scene QA riêng để kiểm tra retargeting, seek và nhiều frame thật.
+
 Thư viện có thể tự đồng bộ sang một project Unity đã cài `com.unity.cloud.gltfast`.
 Chạy một lần để chọn project đích:
 

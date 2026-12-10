@@ -26,7 +26,7 @@ class SkillUse(Model):
 
 
 class RuntimeSkillPlan(Model):
-    selections: list[SkillUse] = Field(min_length=1, max_length=12)
+    selections: list[SkillUse] = Field(min_length=1, max_length=24)
 
     @model_validator(mode='after')
     def known_skills(self):

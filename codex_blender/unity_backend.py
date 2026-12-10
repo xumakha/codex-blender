@@ -78,6 +78,16 @@ def compile_packet(scene, root):
                     item['import_root_name'] = document['nodes'][roots[0]].get('name')
             objects.append(item)
         lookup = {item['name']: item for item in objects}
+        clip_uses=[dict(use) for use in shot.get('animation_clips',[])]
+        if clip_uses:
+            from .mixamo import validate_uses
+            available=validate_uses(clip_uses,objects,duration)
+            for use in clip_uses:
+                clip=available[use['clip']]
+                use['asset_path'],use['clip_name']=clip['asset_path'],clip['clip_name']
+                if any(track['object']==use['object'] and track['node'] in use.get('humanoid_bones',{}).values()
+                       for track in shot.get('node_tracks',[])):
+                    raise ValueError('Một xương không được điều khiển đồng thời bởi clip và node track')
         seen = set()
         for track in shot.get('node_tracks', []):
             owner = lookup.get(track['object'])
@@ -94,7 +104,7 @@ def compile_packet(scene, root):
             times = [key['time'] for key in track['keyframes']]
             if len(set(times)) != len(times) or any(at > duration for at in times):
                 raise ValueError('Unity node keyframes must fit their shot with unique times')
-        result.append({**shot, 'duration': duration, 'objects': objects,
+        result.append({**shot, 'duration': duration, 'objects': objects, 'animation_clips':clip_uses,
                        'start_frame': round(shot['start'] * value['fps']),
                        'frame_count': round(shot['end'] * value['fps']) - round(shot['start'] * value['fps'])})
     return {'version': 1, 'renderer': 'unity', 'coordinate_system': 'Blender Z-up meters, front -Y',

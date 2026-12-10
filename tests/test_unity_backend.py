@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from codex_blender import config, jobs, unity_backend
-from codex_blender.models import SceneSpec, Shot, Object, Camera, Keyframe, NodeTrack
+from codex_blender.models import SceneSpec, Shot, Object, Camera, Keyframe, NodeTrack, AnimationClipUse
 
 
 class UnityBackendTests(unittest.TestCase):
@@ -192,6 +192,19 @@ class UnityBackendTests(unittest.TestCase):
         self.assertEqual(packet['shots'][0]['node_tracks'][0]['keyframes'][-1]['rotation'], [0., 0., 720.])
         self.assertIn('Z-up', packet['coordinate_system'])
         self.assertIn('rig/arm', packet['shots'][0]['objects'][0]['assembly_metadata']['bone_axes'])
+
+    def test_packet_resolves_verified_clip_without_mutating_saved_scene(self):
+        clip_id='c'*24
+        self.scene.shots[0].animation_clips=[AnimationClipUse(object='assembly',clip=clip_id,end=1)]
+        before=self.scene.model_dump(mode='json')
+        clip={'id':clip_id,'human_motion':True,'asset_path':'Assets/FrameStudio/Library/animations/mixamo/walk.fbx','clip_name':'Walk'}
+        with patch('codex_blender.mixamo.catalog',return_value={'clips':[clip]}):
+            packet=unity_backend.compile_packet(self.scene,self.assets)
+        self.assertEqual(packet['shots'][0]['animation_clips'][0]['asset_path'],clip['asset_path'])
+        self.assertEqual(packet['shots'][0]['animation_clips'][0]['clip_name'],'Walk')
+        self.assertEqual(self.scene.model_dump(mode='json'),before)
+        with patch('codex_blender.mixamo.catalog',return_value={'clips':[]}):
+            with self.assertRaises(ValueError):unity_backend.compile_packet(self.scene,self.assets)
 
     def test_rejects_unknown_nodes_duplicate_tracks_and_out_of_shot_times(self):
         invalid = self.scene.model_copy(deep=True)

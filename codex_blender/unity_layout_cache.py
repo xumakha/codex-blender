@@ -25,7 +25,9 @@ def brief_contract(brief):
 
 def layout_key(layout):
     # Reordering a shot does not change its local motion or placement identities.
-    return digest(layout.model_dump(mode='json', exclude={'shot_index'}))
+    value=layout.model_dump(mode='json', exclude={'shot_index'})
+    if not value.get('animation_clips'):value.pop('animation_clips',None)
+    return digest(value)
 
 
 def review_brief(brief):

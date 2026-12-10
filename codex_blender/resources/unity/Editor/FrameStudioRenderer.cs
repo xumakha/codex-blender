@@ -33,6 +33,7 @@ namespace FrameStudio.Editor
         static readonly List<Tuple<int, float, string>> reviews = new List<Tuple<int, float, string>>();
         static double nextPoll, started;
         static bool busy;
+        public static bool IsRendering => request != null;
 
         static FrameStudioRenderer()
         {
@@ -343,6 +344,26 @@ namespace FrameStudio.Editor
                     binding.axisY = FrameStudioTimeline.Vector(axes[1], Vector3.up);
                     binding.axisZ = FrameStudioTimeline.Vector(axes[2], Vector3.forward);
                 }
+            }
+            var clipPlayers = new Dictionary<string, FrameStudioClipPlayer>();
+            foreach (JObject use in (JArray)shot["animation_clips"] ?? new JArray())
+            {
+                string owner=(string)use["object"], path=(string)use["asset_path"], rig=(string)use["rig"];
+                if (path==null || !path.StartsWith(FrameStudioMixamoImporter.Root,StringComparison.Ordinal))
+                    throw new InvalidOperationException("Animation outside the imported Mixamo library");
+                var clip=AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>()
+                    .FirstOrDefault(c=>c.name==(string)use["clip_name"]);
+                if (!clipPlayers.TryGetValue(owner,out var player))
+                {
+                    player=importedRoots[owner].gameObject.AddComponent<FrameStudioClipPlayer>();
+                    var mapping=new Dictionary<string,Transform>();
+                    if (use["humanoid_bones"] is JObject declared)
+                        foreach (var pair in declared.Properties()) mapping[pair.Name]=Find(importedRoots[owner],(string)pair.Value,rig);
+                    player.Initialize(importedRoots[owner],mapping);clipPlayers[owner]=player;
+                    timeline.clipPlayers.Add(player);
+                }
+                player.Add(clip,(float)use["start"],(float)use["end"],(float?)use["offset"]??0,
+                    (float?)use["speed"]??1,(bool?)use["loop"]??true);
             }
             var cameraObject = new GameObject("Frame Studio Camera"); cameraObject.transform.SetParent(root.transform, false);
             var camera = cameraObject.AddComponent<Camera>();

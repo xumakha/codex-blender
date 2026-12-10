@@ -45,7 +45,7 @@ class RuntimeSkillsTests(unittest.TestCase):
             skills.RuntimeSkillPlan(selections=[])
 
     def test_all_skill_documents_are_original_packaged_and_bounded(self):
-        self.assertEqual(len(skills.catalog()), 12)
+        self.assertTrue({'unity-scene-authoring','unity-humanoid-animation'} <= set(skills.catalog()))
         for name, item in skills.catalog().items():
             self.assertGreater(item['version'], 0)
             self.assertLess(len((skills.SKILLS/name/'SKILL.md').read_text()), 2500)

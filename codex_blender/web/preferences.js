@@ -1,6 +1,6 @@
 export function createPreferences({$,api,toast,dimensions,getVoiceMode}){
   const key='frame-pending-preferences';
-  const fields=['renderer','fps','samples','music','voice-id','voice-file','rate','duck-music','generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts'];
+  const fields=['renderer','fps','samples','music','voice-id','voice-file','rate','duck-music','generation-workflow','asset-generation-mode','cache-reusable-assets','auto-repair','max-repair-attempts','use-mixamo','use-gemini-textures'];
   const uiFields=['aspect','resolution','assetgen-mode','assetgen-limit','assetgen-style'];
   let pending;try{pending=JSON.parse(localStorage.getItem(key)||'{}');}catch{pending={};}
   let value={video:{},ui:{}},timer,queue=Promise.resolve(),serverAvailable=true;
@@ -62,6 +62,7 @@ export function createPreferences({$,api,toast,dimensions,getVoiceMode}){
     // The server applies the renderer default when creating a project. Opening
     // an existing project must retain its renderer, including Blender history.
     const video={...value.video};delete video.renderer;
+    delete video.use_mixamo;delete video.use_gemini_textures;
     const changed=Object.entries(video).some(([k,v])=>JSON.stringify(result.draft[k])!==JSON.stringify(v));
     Object.assign(result.draft,video);
     if(changed)result.scene_current=false;

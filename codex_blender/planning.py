@@ -18,6 +18,9 @@ def signature(draft):
         for key in ('generation_workflow', 'asset_generation_mode', 'allow_custom_geometry',
                     'require_registered_assets', 'require_reference_images'):
             values[key] = getattr(draft, key)
+    # Missing/disabled optional helpers keep historical project signatures intact.
+    for key in ('use_mixamo','use_gemini_textures'):
+        if getattr(draft,key,False):values[key]=True
     return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

@@ -90,7 +90,7 @@ def bootstrap(request):
         command, error = None, str(exc)
     return JSONResponse({"application": "frame-studio", "server_revision": SERVER_REVISION, "settings": library.settings(), "assets": library.catalog(), "projects": studio.projects(),
                          "voices": voice_options(), "blender_ready": bool(command), "blender_error": error,
-                         "codex_available": codex_available, "capabilities": ["delete_project", "delete_project_frames", "shutdown_server", "named_video_downloads", "codex_account"]})
+                         "codex_available": codex_available, "capabilities": ["delete_project", "delete_project_frames", "shutdown_server", "named_video_downloads", "codex_account", "optional_integrations"]})
 
 
 async def shutdown_server(request):
@@ -173,6 +173,33 @@ def codex_account(request):
     if request.method == 'DELETE':
         return JSONResponse(auth.cancel())
     return JSONResponse(auth.status(refresh=request.query_params.get('refresh') == '1'))
+
+
+async def gemini_settings(request):
+    from . import gemini
+    if request.method == 'POST':
+        return JSONResponse(await run_in_threadpool(gemini.configure,await request.json()))
+    if request.method == 'DELETE':
+        return JSONResponse(await run_in_threadpool(gemini.delete_key))
+    return JSONResponse(gemini.status())
+
+
+def check_gemini(request):
+    from .gemini import check, GeminiUnavailable
+    try:
+        return JSONResponse(check())
+    except GeminiUnavailable as exc:
+        return JSONResponse({'reachable':False,'message':str(exc)})
+
+
+async def animation_library(request):
+    from . import mixamo
+    if request.method=='GET':return JSONResponse(await run_in_threadpool(mixamo.catalog))
+    async with request.form(max_files=1,max_fields=1,max_part_size=200*1024*1024) as form:
+        file=form.get('file')
+        if not file or not getattr(file,'filename',None):raise ValueError('Chọn FBX để nhập')
+        result=await run_in_threadpool(mixamo.import_fbx,file.file,file.filename,form.get('name',''))
+    return JSONResponse(result,status_code=202)
 
 
 async def project_collection(request):
@@ -457,6 +484,9 @@ routes=[Route('/api/health',health),Route("/api/preferences",user_preferences,me
     Route("/api/voice-preview",voice_preview,methods=["POST"]),Route("/api/uploads",uploads,methods=["POST"]),
     Route("/api/credentials/elevenlabs",elevenlabs_credentials,methods=["GET","POST","DELETE"]),
     Route('/api/codex/account',codex_account,methods=['GET','POST','DELETE']),
+    Route('/api/gemini',gemini_settings,methods=['GET','POST','DELETE']),
+    Route('/api/gemini/check',check_gemini,methods=['POST']),
+    Route('/api/animations/mixamo',animation_library,methods=['GET','POST']),
     Route("/api/assets/file",asset_file),Route("/api/settings",configure,methods=["POST"]),Route("/api/folder-picker",folder_picker,methods=["POST"]),
     Route("/api/jobs",history),Route("/api/jobs/{jid}",job_detail),Route("/api/jobs/{jid}/{name}",job_artifact),
     Route("/api/import-job",import_job,methods=["POST"]),
