@@ -1,0 +1,3 @@
+# Relations
+
+State placements as relations, not arithmetic: relation={on_top_of|supported_by|inside|under|beside|in_front_of|behind|attached_to|connected_to|aligned_with|between, target, side, gap, surface_node, face}. The compiler uses measured support surfaces and bounds; a cavity floor is the lowest fitting face, a tabletop the highest. Tolerances: resting contact within 2 cm of the support; bounding-box overlap beyond 2.5 cm is a lead to inspect, not proof of collision; a planted foot slides under 1 cm. If a target is out of reach or a surface too small, move or scale the item, never fake contact.

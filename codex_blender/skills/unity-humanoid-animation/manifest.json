@@ -1,1 +1,14 @@
-{"id":"unity-humanoid-animation","version":3,"description":"Reuse imported Humanoid/Mixamo clips with explicit rig mapping, planted feet, crossfades and hand-reach IK","references":[]}
+{
+  "id": "unity-humanoid-animation",
+  "version": 3,
+  "description": "Reuse imported Humanoid/Mixamo clips with explicit rig mapping, planted feet, crossfades and hand-reach IK",
+  "references": [],
+  "phase_documents": {
+    "layout": [
+      "clip-blending.md"
+    ],
+    "motion": [
+      "clip-blending.md"
+    ]
+  }
+}

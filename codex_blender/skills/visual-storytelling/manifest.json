@@ -4,5 +4,10 @@
   "description": "Narration to visible cause, action and result; hook, gradual reveal, no outro",
   "references": [
     "validation.md"
-  ]
+  ],
+  "phase_documents": {
+    "story": [
+      "direction.md"
+    ]
+  }
 }

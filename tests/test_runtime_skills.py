@@ -50,6 +50,29 @@ class RuntimeSkillsTests(unittest.TestCase):
             self.assertGreater(item['version'], 0)
             self.assertLess(len((skills.SKILLS/name/'SKILL.md').read_text()), 2500)
 
+    def test_phase_documents_reach_only_their_pipeline_phase(self):
+        # Layout relations must not leak into asset inventory, where they invite links on missing items.
+        uses = [skills.SkillUse(skill='spatial-reasoning', phases=['object', 'layout'], reason='Supported subject'),
+                skills.SkillUse(skill='visual-storytelling', phases=['object', 'story'], reason='Causal change')]
+        catalog = skills.catalog()
+        for name in ('spatial-reasoning', 'visual-storytelling', 'camera-direction', 'scene-composition',
+                     'visual-validation', 'unity-humanoid-animation'):
+            for files in catalog[name]['phase_documents'].values():
+                self.assertTrue(all((skills.SKILLS/name/f).is_file() for f in files), name)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            planner = Mock(return_value=skills.RuntimeSkillPlan(selections=uses))
+            draft = Draft(prompt='A small house is assembled')
+            run = lambda stage, schema: skills.context_for('p', draft, folder, {}, stage, schema, planner, folder)
+            inventory = run('assets', 'AssetPreparation')
+            layout = run('unity-layout', 'UnityLayout')
+            story = run('screenplay-scenes', 'SceneScripts')
+        self.assertIn('spatial-reasoning/SKILL.md', inventory)
+        self.assertNotIn('relation=', inventory)
+        self.assertNotIn('direction.md', inventory)
+        self.assertIn('spatial-reasoning/relations.md', layout)
+        self.assertIn('visual-storytelling/direction.md', story)
+
     def test_broad_selection_trims_whole_documents_without_failing_project(self):
         plan=skills.RuntimeSkillPlan(selections=[skills.SkillUse(skill=name,
             phases=['object'],reason='This broad brief needs this capability',

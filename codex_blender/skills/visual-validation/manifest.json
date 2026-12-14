@@ -4,5 +4,10 @@
   "description": "Evidence-based visual gate, bounded repair and honest uncertainty",
   "references": [
     "validation.md"
-  ]
+  ],
+  "phase_documents": {
+    "review": [
+      "contact-sheet.md"
+    ]
+  }
 }

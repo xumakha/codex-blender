@@ -5,5 +5,10 @@
   "references": [
     "validation.md",
     "geometry-spaces.md"
-  ]
+  ],
+  "phase_documents": {
+    "layout": [
+      "relations.md"
+    ]
+  }
 }

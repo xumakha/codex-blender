@@ -102,8 +102,13 @@ def context_for(pid, draft, root, task, stage, schema, planner, folder):
     parts, ledger, omitted, size = [], [], [], 0
     # Prioritize complete core documents before optional references. A broad
     # story may validly select many skills; a token budget must not fail it.
+    # Phase documents hold pipeline-role knowledge (layout relations, story direction, review
+    # sheets) so other phases, e.g. asset inventory, receive only the shared SKILL.md text.
     documents = [(use,'SKILL.md') for use in selected]
-    documents += [(use,name) for use in selected for name in use.references]
+    documents += [(use,name) for use in selected
+                  for name in available[use.skill].get('phase_documents', {}).get(phase, [])]
+    documents += [(use,name) for use in selected for name in use.references
+                  if (use,name) not in documents]
     for use, name in documents:
         base = SKILLS/use.skill
         target = (base/name).resolve()

@@ -3,7 +3,11 @@
   "version": 4,
   "description": "Purposeful shot choice, restrained camera movement and subject-envelope framing",
   "references": [
-    "validation.md",
-    "shot-presets.md"
-  ]
+    "validation.md"
+  ],
+  "phase_documents": {
+    "layout": [
+      "shot-presets.md"
+    ]
+  }
 }
