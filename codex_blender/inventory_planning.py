@@ -210,11 +210,18 @@ def _is_delta(old, fixed):
     names = {obj['name'] for obj in fixed.get('objects', [])}
     if not old_names or not names:
         return False
-    if any(obj.get('parent') in old_names - names for obj in fixed['objects']):
+    if _hangs_on(old, fixed):
         return True
     def models(objects):
         return sum(obj.get('kind') == 'model' for obj in objects)
     return bool(names & old_names) and models(fixed['objects']) * 2 <= models(old['objects'])
+
+
+def _hangs_on(old, fixed):
+    """A fix whose objects are parented to old components it does not restate is a delta."""
+    old_names = {obj['name'] for obj in old.get('objects', [])}
+    names = {obj['name'] for obj in fixed.get('objects', [])}
+    return any(obj.get('parent') in old_names - names for obj in fixed.get('objects', []))
 
 
 def _merge_delta(old, fixed):
@@ -244,6 +251,9 @@ def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False, geomet
         validate_objects(objects, Camera(), 1)
     except ValueError:
         return
+    parents = {obj.name: obj.parent for obj in objects}
+    if any(parents.get(link.get('child'), False) != link.get('parent') for link in old.get('required_links', [])):
+        return  # the old row breaks its own required links: re-parenting is the requested repair
     try:
         rigs = [Rig.model_validate(rig) for rig in old.get('rigs', [])]
         validate_rigs(rigs, objects, 1)
@@ -578,8 +588,8 @@ class InventorySession:
                                                     if bone['name'] not in names)
                         row['required_links'].extend(deepcopy(link) for link in old.get('required_links', [])
                                                      if link not in row['required_links'])
-                    elif (isinstance(old, dict) and old.get('objects') and not self._error(old)
-                            and not reused_recipe and _is_delta(old, row)):
+                    elif (isinstance(old, dict) and old.get('objects') and not reused_recipe
+                            and (_is_delta(old, row) if not self._error(old) else _hangs_on(old, row))):
                         _merge_delta(old, row)
                     error = self._error(row)
                     if error:

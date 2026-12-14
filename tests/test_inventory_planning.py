@@ -223,6 +223,37 @@ class InventoryPlanningTests(unittest.TestCase):
         self.assertEqual({obj.name for obj in girl_row.objects},
                          {'inventor', 'legs', 'torso', 'arms', 'head', 'eye_L', 'eye_R'})
 
+    def test_repair_may_reparent_the_child_of_a_broken_required_link(self):
+        # Benchmark case 4 (both arms): the door was declared hinged but left unparented; a full
+        # fix was refused for changing 'parent', and door-only deltas then had no hinge.
+        door = {'id': 'door', 'label': 'Door', 'source': 'telescope', 'role': 'prop',
+                'reason': 'Hinged door.', 'missing': 'Add a pulley for the cable.',
+                'objects': [{'name': 'cable', 'kind': 'model', 'asset': 'core-cube.glb'},
+                            {'name': 'leaf', 'kind': 'model', 'asset': 'core-cube.glb', 'location': [.4, 0, 1]},
+                            {'name': 'hinge', 'kind': 'model', 'asset': 'gear.glb', 'location': [0, 0, 1]}],
+                'required_links': [{'child': 'leaf', 'parent': 'hinge'}]}
+        hinged_leaf = {'name': 'leaf', 'kind': 'model', 'asset': 'core-cube.glb', 'parent': 'hinge',
+                       'location': [.4, 0, 0]}
+        for label, objects in (('full', [door['objects'][0], hinged_leaf, door['objects'][2]]),
+                               ('delta', [hinged_leaf])):
+            with self.subTest(label):
+                (self.path / 'inventory-state.json').unlink(missing_ok=True)
+                (self.path / 'asset-preparation.json').unlink(missing_ok=True)
+
+                def respond(stage, model, task):
+                    if stage == 'assets':
+                        return {'requirements': [self.good, door], 'constraints': []}
+                    if stage == 'assets-audit':
+                        return self.empty_audit()
+                    target = task['invalid_requirements'][0]
+                    fixed = {**door, 'objects': copy.deepcopy(objects)}
+                    return {'fixes': [{'token': target['token'], 'requirement': fixed, 'constraint': ''}]}
+
+                result = self.prepare(FakePlanner(respond))
+                row = next(r for r in result.requirements if r.id == 'door')
+                self.assertEqual({o.name: o.parent for o in row.objects},
+                                 {'cable': None, 'leaf': 'hinge', 'hinge': None})
+
     def test_legacy_saved_preparation_salvages_good_rows_when_one_row_is_broken(self):
         invalid = self.requirement('left', 'left block')
         invalid['objects'][0]['asset'] = 'no-longer-present.glb'
