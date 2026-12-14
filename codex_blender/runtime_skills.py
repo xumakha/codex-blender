@@ -37,7 +37,10 @@ class RuntimeSkillPlan(Model):
         for use in self.selections:
             if use.skill not in available or any(i < 0 or i > 59 for i in use.scenes):
                 raise ValueError('Unknown skill or invalid zero-based scene index')
-            if not set(use.references) <= set(available[use.skill]['references']):
+            # Phase documents load automatically; naming one as a reference is harmless.
+            allowed = set(available[use.skill]['references']).union(
+                *available[use.skill].get('phase_documents', {}).values())
+            if not set(use.references) <= allowed:
                 raise ValueError('Reference must belong to the selected skill')
         return self
 
@@ -88,7 +91,9 @@ def context_for(pid, draft, root, task, stage, schema, planner, folder):
         plan = RuntimeSkillPlan.model_validate_json(saved.read_text(encoding='utf-8'))
     else:
         plan = planner(pid, draft, root, RuntimeSkillPlan,
-            {'brief': draft.prompt, 'style': draft.style, 'catalog': list(available.values())},
+            {'brief': draft.prompt, 'style': draft.style,
+             'catalog': [{k: v for k, v in item.items() if k != 'phase_documents'}
+                         for item in available.values()]},
             SELECT, 'runtime-skill-selection', images=[], attempts=2, timeout_seconds=90)
         write_json(saved, plan.model_dump(mode='json'))
     phase = phase_for(stage, schema)

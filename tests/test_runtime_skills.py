@@ -73,6 +73,19 @@ class RuntimeSkillsTests(unittest.TestCase):
         self.assertIn('spatial-reasoning/relations.md', layout)
         self.assertIn('visual-storytelling/direction.md', story)
 
+    def test_phase_documents_are_hidden_from_selection_but_accepted_as_references(self):
+        use = skills.SkillUse(skill='visual-storytelling', phases=['story'], reason='Direct',
+                              references=['direction.md'])
+        skills.RuntimeSkillPlan(selections=[use])
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            planner = Mock(return_value=skills.RuntimeSkillPlan(selections=[use]))
+            story = skills.context_for('p', Draft(prompt='A brief'), folder, {}, 'screenplay-scenes',
+                                       'SceneScripts', planner, folder)
+        self.assertEqual(story.count('visual-storytelling/direction.md'), 1)
+        catalog = planner.call_args.args[4]['catalog']
+        self.assertFalse(any('phase_documents' in item for item in catalog))
+
     def test_broad_selection_trims_whole_documents_without_failing_project(self):
         plan=skills.RuntimeSkillPlan(selections=[skills.SkillUse(skill=name,
             phases=['object'],reason='This broad brief needs this capability',
