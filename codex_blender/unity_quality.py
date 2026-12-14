@@ -402,7 +402,8 @@ def _preview(pid, scene, root, folder):
 
 def _sheet(output, index, target):
     from PIL import Image, ImageDraw
-    files = sorted((output/'review').glob(f'shot_{index+1:02d}_*.png'))
+    files = sorted((output/'review').glob(f'shot_{index+1:02d}_*.png'),
+                   key=lambda file: float(file.stem.rsplit('_', 1)[1].replace(',', '.')))
     if len(files) < 5:
         raise ValueError('Unity quality review needs five actual samples per shot')
     width = 288

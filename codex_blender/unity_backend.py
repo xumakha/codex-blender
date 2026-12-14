@@ -104,13 +104,44 @@ def compile_packet(scene, root):
             times = [key['time'] for key in track['keyframes']]
             if len(set(times)) != len(times) or any(at > duration for at in times):
                 raise ValueError('Unity node keyframes must fit their shot with unique times')
-        result.append({**shot, 'duration': duration, 'objects': objects, 'animation_clips':clip_uses,
+        extra = {'review_times': action_review_times(shot, duration)} if shot.get('direction') else {}
+        result.append({**shot, **extra, 'duration': duration, 'objects': objects, 'animation_clips':clip_uses,
                        'start_frame': round(shot['start'] * value['fps']),
                        'frame_count': round(shot['end'] * value['fps']) - round(shot['start'] * value['fps'])})
     return {'version': 1, 'renderer': 'unity', 'coordinate_system': 'Blender Z-up meters, front -Y',
             'font': value.get('font'),
             'width': value['width'], 'height': value['height'], 'fps': value['fps'],
             'duration': value['duration'], 'frames_total': max(1, round(value['duration'] * value['fps'])), 'shots': result}
+
+
+STANDARD_REVIEW_FRACTIONS = (0, .25, .5, .75, .99)
+
+
+def action_review_times(shot, duration, limit=3):
+    """Contact/peak moments the fixed review fractions can miss: binding start, middle and end."""
+    standard = [duration*f for f in STANDARD_REVIEW_FRACTIONS]
+    candidates = []
+    for binding in shot.get('bindings', []):
+        start, end = binding['start'], min(binding['end'], duration)
+        candidates += [start, (start+end)/2, end]
+    for use in shot.get('animation_clips', []):
+        if use.get('grip'):
+            candidates += [use['start'], use['end']]
+    # Where a keyed object starts or stops moving (lift-off, landing, contact), plus mid-motion.
+    for item in shot.get('objects', []):
+        keys = sorted(item.get('keyframes') or [], key=lambda k: k['time'])
+        for a, b in zip(keys, keys[1:]):
+            if any(a.get(f) != b.get(f) and b.get(f) is not None for f in ('location', 'rotation', 'scale')):
+                candidates += [(a['time']+b['time'])/2, b['time'], a['time']]
+    chosen = []
+    spacing = max(.25, duration*.06)
+    for time in candidates:
+        time = round(min(max(time, 0), duration*.99), 3)
+        if all(abs(time-t) >= spacing for t in [*standard, *chosen]):
+            chosen.append(time)
+        if len(chosen) == limit:
+            break
+    return sorted(chosen)
 
 
 def render(path, spec, root, mode, update):

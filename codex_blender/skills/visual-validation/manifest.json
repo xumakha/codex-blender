@@ -1,6 +1,6 @@
 {
   "id": "visual-validation",
-  "version": 1,
+  "version": 2,
   "description": "Evidence-based visual gate, bounded repair and honest uncertainty",
   "references": [
     "validation.md"

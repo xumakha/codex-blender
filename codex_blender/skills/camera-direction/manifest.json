@@ -1,8 +1,9 @@
 {
   "id": "camera-direction",
-  "version": 3,
+  "version": 4,
   "description": "Purposeful shot choice, restrained camera movement and subject-envelope framing",
   "references": [
-    "validation.md"
+    "validation.md",
+    "shot-presets.md"
   ]
 }

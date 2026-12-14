@@ -141,6 +141,15 @@ namespace FrameStudio.Editor
                 foreach (float fraction in new[] { 0f, .25f, .5f, .75f, .99f })
                     reviews.Add(Tuple.Create(i, duration * fraction,
                         Path.Combine(output, "review", $"shot_{i + 1:00}_{fraction:0.00}.png")));
+                // Directed shots also sample their action/contact moments (planned in Python).
+                if (packet["shots"][i]["review_times"] is JArray actionTimes)
+                    foreach (var token in actionTimes)
+                    {
+                        float at = Mathf.Clamp((float)token, 0, duration * .99f);
+                        float fraction = duration > 0 ? at / duration : 0;
+                        reviews.Add(Tuple.Create(i, at,
+                            Path.Combine(output, "review", $"shot_{i + 1:00}_{fraction:0.000}.png")));
+                    }
             }
             Status("rendering");
             Debug.Log("Frame Studio Unity render started: " + output);

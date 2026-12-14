@@ -267,6 +267,305 @@
           "sha256": "98f34945542a9e4a4eaad9328fec64b06cfb315db4f39cc696588b1f2bcf64b6"
         }
       ]
+    },
+    {
+      "repository": "https://github.com/scenario-labs/skills",
+      "tree_sha": "3b9c5cb4f42dcca53e34f7fa81c9d4ee0c206153",
+      "commit_sha": "b5d7b8b3167f424d88a8d95e16bfd0eb3f84394e",
+      "license": "MIT",
+      "reviewed_date": "2026-12-14",
+      "reviewed_files": [
+        {
+          "path": "LICENSE",
+          "sha256": "26f54ae8c2f3d1fb0e3f810a599e6fb51852d1f176b97578961826be3bb98cef"
+        },
+        {
+          "path": "README.md",
+          "sha256": "65d0cefc8d6426cdd79a0526f62dd8c09aa2c571ee235cd75487f44ae6cc001b"
+        },
+        {
+          "path": "SECURITY.md",
+          "sha256": "d0cf5ec8eb709453f87f64472e07ef2f621173ad4a3acb9fda6f03ca2b2d9bd6"
+        },
+        {
+          "path": "skills/dcc/blender/README.md",
+          "sha256": "d71008e94e4cbe6e30738bb35ff3d022d559e547dd26b1a90c8e77542462bdfc"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-animation/references/critique.md",
+          "sha256": "326b3d5b7a70aa2b30146020f1fad52b20f9897ac05954ec55e4e4d31875c108"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-animation/references/expert-notes.md",
+          "sha256": "5c585656542ca88cb2464632a9ebfd30ae758883a6a17a06845f6fb7b2036c46"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-animation/SKILL.md",
+          "sha256": "ddfd6ab0de644cd6d86919e11752616bddbcb18948410daf71c1e8dc77fec747"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-blockout/references/audits.md",
+          "sha256": "84410eb289e0ac344383fcda72d156fcde859f1765cbe6648800713d0d820511"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-blockout/references/contract.md",
+          "sha256": "05ffa5fc70c21bd5c95058068c3b41770c102feb97ebedd25553f3aeb3673dd9"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-blockout/references/levels.md",
+          "sha256": "9df0f9c39d763b14f642ede8549a6532f7c53c2a4b397c3bc9488f4aed52792d"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-blockout/SKILL.md",
+          "sha256": "12c8f87cd41e9f6239faa43cdb44b9fbdde16e2e5facba44d768f80e10e0213d"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-lighting-rendering/references/critique.md",
+          "sha256": "c5ce3c0ceed71ce5635cefff90c445a912e4776d25b74afe9076ef649d2268a0"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-lighting-rendering/references/expert-notes.md",
+          "sha256": "646d153bd4fe0c4f9dda42f438f2b73428488502776120825482cb9449decb5b"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-lighting-rendering/SKILL.md",
+          "sha256": "2d428bcf7d7af12be58a680dc670fb965335b742bb7fa69fc560870a7a45403a"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-previs-storyboard/references/critique.md",
+          "sha256": "6fa0e16993da3852327f5d077bb55015f38d608a6aebfd02ef25f588b5fcbe09"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-previs-storyboard/references/expert-notes.md",
+          "sha256": "f0278d0d1d85b4b42486a9e1b5c21442eaff72f9d26e3bb725516ba37287ee93"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-previs-storyboard/references/procedures.md",
+          "sha256": "8a5688e27882bb462e8a01cec1d1b0738d18f22efffd58f2479b162143c616ac"
+        },
+        {
+          "path": "skills/dcc/blender/scenario-blender-previs-storyboard/SKILL.md",
+          "sha256": "6cd8d335f2c98d05d2a03f1440224531c8ac082ad1b21ac5ab513d926b261d22"
+        },
+        {
+          "path": "skills/game-engines/unity/scenario-unity-animation/SKILL.md",
+          "sha256": "c913fecfcdcf785904f8f87139337dc1fbbe88b9cdfeda565446b9414f54ea3d"
+        },
+        {
+          "path": "skills/game-engines/unity/scenario-unity-performance/SKILL.md",
+          "sha256": "8f4a828c0415bc255c6f03ab276d22f2a9b988477438bf7c4ae799ec2cfc513f"
+        },
+        {
+          "path": "skills/game-engines/unity/scenario-unity-rendering-lighting/references/expert-notes.md",
+          "sha256": "9f122311a1a22b48250e6b55677d446a29d18eb0845cd8daf446f09f8105d0f4"
+        },
+        {
+          "path": "skills/game-engines/unity/scenario-unity-rendering-lighting/SKILL.md",
+          "sha256": "b2aba55a1a7c4931637d93b6b864f68f1675c6ef90d3eebce99f552014b4b7ef"
+        },
+        {
+          "path": "skills/game-engines/unreal/scenario-unreal-cinematics/references/critique.md",
+          "sha256": "050fe4e52a48d3bbeacb5272a975ffd01c4955c02eb2e0c28a78815f30ff5da4"
+        },
+        {
+          "path": "skills/game-engines/unreal/scenario-unreal-cinematics/references/expert-notes.md",
+          "sha256": "522d1ff6fc106b74f869b152ac58aa8fa5ea3829df919e666347cce1892f7e48"
+        },
+        {
+          "path": "skills/game-engines/unreal/scenario-unreal-cinematics/SKILL.md",
+          "sha256": "865ad3e0aa1fcc2d3f1feda9335c7c917647d53caaa8fb2c3d0f008ef3d963b9"
+        },
+        {
+          "path": "skills/scenario-seedance-storyboard/references/board-craft.md",
+          "sha256": "08fb8661a945bc1af31c87e7d8118cd607f192dfedab2b6b1c70593bdb323b52"
+        },
+        {
+          "path": "skills/scenario-storyboards/SKILL.md",
+          "sha256": "0251ce0fcc96b8049cb0277958902271f9572ecc95a1d7ba6bcf544befe5e69d"
+        },
+        {
+          "path": "skills/scenario-video-ads/references/storyboard.md",
+          "sha256": "3b8c41ca219a681e35101ed2eba6c11c17966964b52d2ea9b4c2d2980d89c74d"
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/HabrielStark/brilliant-blender-skill",
+      "tree_sha": "afc2ad367fdaf98e5215236b089dedb12436afde",
+      "commit_sha": "be86c7813c7bb5c10d666888ee72e6d2f3cd0c11",
+      "license": "MIT",
+      "reviewed_date": "2026-12-14",
+      "reviewed_files": [
+        {
+          "path": "AGENTS.md",
+          "sha256": "75b4dcd0251fa2dd819f5dd7e255400eb77aa57b6e748060849e707ce6b59f37"
+        },
+        {
+          "path": "benchmarks/rubrics/pass_criteria.md",
+          "sha256": "7379ab175d732bd0cc4358533b41a73e525af93076cca884147bceba6164f05a"
+        },
+        {
+          "path": "docs/dependency-pins.md",
+          "sha256": "567a5b3180b37838060a828365d075d495fcb8e23aa962b859fe80fb5635a0a0"
+        },
+        {
+          "path": "docs/installation.md",
+          "sha256": "3afae2ee0072d34c3d0694934a987475dfb39d1d41a46e10bab3b19d41db2f85"
+        },
+        {
+          "path": "docs/security.md",
+          "sha256": "222412a0df3d0e0e0a6a24e42fc992320ba842d81dbe83f41d40f268176b85c5"
+        },
+        {
+          "path": "docs/VISUAL_ACCEPTANCE_REPORT.md",
+          "sha256": "ee6f51d28a2ed2011cb7b696765856c9e62bfc373aa6cbed0163cbd882bd688f"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "0a05d4d9e60064ff6e358df0a07065723426e06210b1b6cc3fcb3bb21fdda04e"
+        },
+        {
+          "path": "README.md",
+          "sha256": "07e56858f9473505492019e67ae60fed3125456e28496211cb7fb70eec25f8d9"
+        },
+        {
+          "path": "references/animation-camera-paths.md",
+          "sha256": "e67d63d6b43caff702c784df544dc0216176feb629baa7d83e21f2af06810ec3"
+        },
+        {
+          "path": "references/camera-language.md",
+          "sha256": "1048cdc38c883837893a087eb5cd52db05e0890b67e48f452dd951a228c2920d"
+        },
+        {
+          "path": "references/composition-rubric.md",
+          "sha256": "93968762f4b6f0af01adcd4514ef10b6c2f5e8ad5c302b392a9f4a0bc3ae5c1f"
+        },
+        {
+          "path": "references/failure-modes.md",
+          "sha256": "745b8f76e9ddfd52f39f15a03abc2c361d443c81355f9c52fac86e3f1af4cdf1"
+        },
+        {
+          "path": "references/hardware-quality-profiles.md",
+          "sha256": "eae675e6537d86299872c8d0a42502692d4cb66ea71a56dc445b5ac90550ddd4"
+        },
+        {
+          "path": "references/lighting-materials.md",
+          "sha256": "de5c21fa4ebce30ca0a7445736584731bba085545ad17d2c5dedb103cb780e29"
+        },
+        {
+          "path": "references/visual-critique-rubric.md",
+          "sha256": "680085350c58cf4612860845b92b754acaeaae6f032dd8b27dc786360ecf00e1"
+        },
+        {
+          "path": "RUNBOOK.md",
+          "sha256": "f4af007cc405c692f5520506488c95d469d3e46c5a073429ba90afccc538ce64"
+        },
+        {
+          "path": "SECURITY.md",
+          "sha256": "83aba471b1b0bdb96a1f83743d8cb1f1525e23bbfe9e2a6739a9deb36fd09aa1"
+        },
+        {
+          "path": "SKILL.md",
+          "sha256": "402675c22abe2f7f6f5296e201159c11ad091e654cd86ceb2a42ce58c5adf396"
+        },
+        {
+          "path": "THIRD_PARTY_NOTICES.md",
+          "sha256": "223577378639120d1bdb44b4c88d6bab239b15a47f0d616048563e19fd72bbab"
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/AustinZ21/cinematic-skills",
+      "tree_sha": "bf9662f15fcc528974ada6e41da68d8f18e838ef",
+      "commit_sha": "0e5b3fe575740cd022d9ffdec7b7568684c885a5",
+      "license": "MIT",
+      "reviewed_date": "2026-12-14",
+      "reviewed_files": [
+        {
+          "path": "AGENTS.md",
+          "sha256": "f968ab419f761b188cae53441fe27c76329648604d773071aa2359e8e60832eb"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "cba4edde0c2a7f5da7dcfc03d6bb181f4623143cb5d323f673eda30d3d6f1d43"
+        },
+        {
+          "path": "NOTICE.md",
+          "sha256": "16e81a37bdb30ffbeddd1f2580bb1b0c16bffc129513cc08498bb2b9789b0db4"
+        },
+        {
+          "path": "README.md",
+          "sha256": "2874d90f111514a571f0fd59694e15c8fd73466cc039e728956eef5ed4b3f76b"
+        },
+        {
+          "path": "skills/shot-director/references/cheat-sheets.md",
+          "sha256": "cb68dcb36e4a25e96e1d10dcf3ec8baefe96374df5c8c36fd21480d603760ce2"
+        },
+        {
+          "path": "skills/shot-director/references/depth-renderer.md",
+          "sha256": "76a2deaff1fe4a4a281c182ce58210fe477bb9edf682c6a9770521225722eba1"
+        },
+        {
+          "path": "skills/shot-director/references/foundations.md",
+          "sha256": "560fd0c3a9ad4e6599fdfe608acc2feb8c70855e12615750a23ac3cae9ff57d7"
+        },
+        {
+          "path": "skills/shot-director/references/instructions.md",
+          "sha256": "c85cafa51a161d614bf363ce78396d71dbb5a833557a2cd2673eaf7cb805cfd0"
+        },
+        {
+          "path": "skills/shot-director/references/moves.md",
+          "sha256": "136e7f1f95913cb01207424bc412487c192c2476f526fec2282c900056afafb7"
+        },
+        {
+          "path": "skills/shot-director/references/review.md",
+          "sha256": "56021c4505bd2f058705b4ed1aa1c95cb817eb770a4ee69f857ea2154556bbe8"
+        },
+        {
+          "path": "skills/shot-director/references/templates.md",
+          "sha256": "8975dd49029953d02a6ee67bbec2e6f8298cc66641bbdda71040889bbd749d11"
+        },
+        {
+          "path": "skills/shot-director/references/time-and-space.md",
+          "sha256": "c31dff472b5d88827bf8125c737fccf4d7a24d6579469f78e4bbfa6f8f29e7bf"
+        },
+        {
+          "path": "skills/shot-director/SKILL.md",
+          "sha256": "c47525f6c0a4088c7cefd9b8724b7f64af9711f2e3a945389396e442b8c5ad60"
+        },
+        {
+          "path": "skills/still-to-film/references/blender-route.md",
+          "sha256": "403a872432ab8dee14a9b63ff17f2f093f47aa1562ea5f04cecc2936491d9bc0"
+        },
+        {
+          "path": "skills/still-to-film/references/depth-renderer.md",
+          "sha256": "fb39dfa1afdbc4997ec6948be8a7171c617b93e4a357aee8a8fff10ed0de6ef3"
+        },
+        {
+          "path": "skills/still-to-film/references/finishing.md",
+          "sha256": "6e9ac71c436d1f4467dd664666737251a8d1cb0ac1209283c4f094e3015bacdd"
+        },
+        {
+          "path": "skills/still-to-film/references/footage-as-light.md",
+          "sha256": "4fd97c03f4e4ec987cc6575a2ad2702f7700debc43443f78d97ee718d3213d73"
+        },
+        {
+          "path": "skills/still-to-film/references/pipeline.md",
+          "sha256": "8a851fd4c2cc823d3330ae72a95e43b6cc351ed99155a151422a71313ff43825"
+        },
+        {
+          "path": "skills/still-to-film/references/pitfalls.md",
+          "sha256": "fc54aefc2c5acabddd6567e24c2bdde521f274a26431dd2ca1f3039a165d4c7a"
+        },
+        {
+          "path": "skills/still-to-film/ROADMAP.md",
+          "sha256": "8d88d1f53e593f10a6955a063e4d8b9d43fc1a18062dec7668a02a1ee4764e16"
+        },
+        {
+          "path": "skills/still-to-film/SKILL.md",
+          "sha256": "9bf1a3bf42893b34ff8eca4c0870e9a596aed5038e0c19d20f625fa63579a1af"
+        }
+      ]
     }
   ]
 }

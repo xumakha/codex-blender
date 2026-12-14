@@ -11,7 +11,7 @@ from pydantic import Field, create_model
 
 from .config import asset_path
 from .jobs import write_json
-from .models import (Model, VideoPlan, ShotBrief, GeometryElement, ElementPart, SoundCue, MusicCue)
+from .models import (Model, VideoPlan, ShotBrief, ShotDirection, GeometryElement, ElementPart, SoundCue, MusicCue)
 from .planning import check_contract, check_inventory, normalize_inventory, signature
 from .process_control import checkpoint
 from .progress import update as progress
@@ -87,6 +87,9 @@ class SceneScript(Model):
     elements: list[PreparedElement] = Field(default_factory=list, max_length=60)
     effects: list[RelativeEffect] = Field(default_factory=list, max_length=100)
     music_cues: list[RelativeMusic] = Field(default_factory=list, max_length=100)
+    direction: ShotDirection | None = None
+
+    OMIT_IF_NONE = ('direction',)
 
 
 class DirectSceneScript(SceneScript):
@@ -122,6 +125,12 @@ Respect voice_mode; audio accent/expression limitations are warnings, not unsupp
 SCENES = '''Write ONLY the requested scene briefs, using their exact scene_id. Do not rewrite other
 scenes or the outline. Preserve all requested visual actions, quantities and semantic relationships.
 Return short readable staging, camera intent and actions describing only visible physical movement.
+Direct each scene BEFORE staging it: direction={purpose (what the viewer learns), main_action,
+secondary_actions (at most 3, never competing with the main action), emotion, before and after (the
+visible state change), silent_read (what a muted viewer understands from the images alone), shot (the
+purposeful shot size/angle), subjects (requirement ids the camera must hold), transition}. Pick one
+fact per shot; the eye must find exactly one thing after each cut. Never turn narration into a set of
+unrelated objects: every element serves the main action, its cause or its result.
 Use actions=[] for an explicitly static scene. Do not list captions, camera holds or silence as actions.
 Camera intent names a purposeful shot (wide, medium, close-up, top-down, side, cutaway, low angle or
 reveal) and changes only when new information appears. The first scene opens on a compelling subject
@@ -347,7 +356,8 @@ class ScreenplaySession:
                          'rate': self.draft.rate if line.rate is None else line.rate, 'audio': None})
             cursor = b
         shot = ShotBrief(title=slot.title, start=start, end=end, setting=script.setting,
-            actions=script.actions, animate=bool(script.actions), narration=cues, elements=elements)
+            actions=script.actions, animate=bool(script.actions), narration=cues, elements=elements,
+            direction=script.direction)
         check_inventory(SimpleNamespace(shots=[shot], captions=outline.captions), self.draft.prompt)
         self.events(script.effects, start, end, SoundCue, 'kind')
         self.events(script.music_cues, start, end, MusicCue, 'style')

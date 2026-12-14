@@ -25,7 +25,7 @@
   changed categories and inspect previews. Treat overlap warnings as candidates for inspection, not proven collisions.
 - Run relevant unittest suites and `scripts/validate_procedural_library.py` for procedural changes. Use temporary
   libraries for tests. Do not erase user assets or overwrite original packs to make a test pass.
-- New video defaults are 1080x1920, 30 FPS. Explicit saved user settings take priority.
+- New video defaults are 720x1280, 30 FPS. Explicit saved user settings take priority.
 - Speech follows the selected mode: auto, none, upload or TTS. Do not force music-only output globally.
 - Captions use short karaoke phrases (up to four words), with a rounded orange background behind the
   current word. Preserve real word timings when available and identify estimated timing honestly.

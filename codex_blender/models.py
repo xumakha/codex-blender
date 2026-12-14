@@ -1,7 +1,7 @@
 """Scene format including direct and procedural mesh definitions."""
 import math
-from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field, AfterValidator, model_validator
+from typing import Annotated, ClassVar, Literal
+from pydantic import BaseModel, ConfigDict, Field, AfterValidator, model_serializer, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 
@@ -21,6 +21,20 @@ DEFAULT_MUSIC_VOLUME = .03
 
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # Optional fields added after projects were saved. Omitting them while unset keeps
+    # existing scene, layout, review and checkpoint hashes byte-for-byte unchanged.
+    OMIT_IF_NONE: ClassVar[tuple[str, ...]] = ()
+
+    @model_serializer(mode='wrap')
+    def _omit_unset_additions(self, handler):
+        data = handler(self)
+        # A plain dict assigned to a model-typed field is serialized unchanged.
+        omit = getattr(self, 'OMIT_IF_NONE', ()) if isinstance(self, BaseModel) else ()
+        if omit and isinstance(data, dict):
+            for name in omit:
+                if name in data and data[name] is None:
+                    del data[name]
+        return data
 
 
 class Keyframe(Model):
@@ -194,6 +208,25 @@ class GeometryElement(Model):
     parts: list[ElementPart] = Field(default_factory=list, max_length=40)
 
 
+ShotKind = Literal['establishing', 'wide', 'medium', 'close_up', 'extreme_close_up', 'over_the_shoulder',
+                   'low_angle', 'high_angle', 'top_down', 'orthographic_side', 'cutaway', 'tracking',
+                   'reveal', 'hero']
+
+
+class ShotDirection(Model):
+    """Director's intent for one shot, decided before any placement or keyframe."""
+    purpose: str = Field(min_length=1, max_length=200)
+    main_action: str = Field(min_length=1, max_length=200)
+    secondary_actions: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=3)
+    emotion: str = Field(default='', max_length=60)
+    before: str = Field(default='', max_length=160)
+    after: str = Field(default='', max_length=160)
+    silent_read: str = Field(min_length=1, max_length=200)
+    shot: ShotKind
+    subjects: list[Annotated[str, Field(max_length=60)]] = Field(default_factory=list, max_length=6)
+    transition: Literal['cut', 'match_cut', 'fade', 'continuous'] = 'cut'
+
+
 class ShotBrief(Model):
     title: str = Field(min_length=1, max_length=200)
     start: float = Field(ge=0, le=MAX_DURATION)
@@ -204,6 +237,9 @@ class ShotBrief(Model):
     narration: list[SpeechCue] = Field(default_factory=list, max_length=100)
     animate: bool = True
     elements: list[GeometryElement] = Field(default_factory=list)
+    direction: ShotDirection | None = None
+
+    OMIT_IF_NONE = ('direction',)
 
 
 class ActionBinding(Model):

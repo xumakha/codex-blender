@@ -6,6 +6,8 @@ from pydantic import Field
 from .models import (Model, Vec3, Color, Keyframe, Camera, AreaLight, NodeTrack,
                      ActionBinding, Object, Shot, SceneSpec, AnimationClipUse)
 from .jobs import write_json
+from .spatial_relations import SpatialRelation, resolve_relations, check_layout
+from .cinematography import Framing, Director, action_side
 from .unity_layout_cache import (REVISION as CONTEXT_REVISION, LayoutContracts, brief_contract,
                                  layout_key, save_layout_checkpoint)
 
@@ -18,6 +20,10 @@ class Placement(Model):
     scale: Vec3 = (1, 1, 1)
     visible: bool = True
     keyframes: list[Keyframe] = Field(default_factory=list, max_length=100)
+    # Optional intent; the compiler computes the rest location from measured geometry.
+    relation: SpatialRelation | None = None
+
+    OMIT_IF_NONE = ('relation',)
 
 
 class Label(Model):
@@ -40,6 +46,10 @@ class UnityLayout(Model):
     animation_clips: list[AnimationClipUse] = Field(default_factory=list,max_length=60)
     labels: list[Label] = Field(default_factory=list, max_length=20)
     bindings: list[ActionBinding] = Field(default_factory=list, max_length=40)
+    # Optional shot intent; when set, the compiler solves camera from the subjects' bounds.
+    framing: Framing | None = None
+
+    OMIT_IF_NONE = ('framing',)
 
 
 class UnityLayouts(Model):
@@ -73,6 +83,9 @@ def apply_compositions(layouts, repaired, catalog):
         names = [p.name for p in composition.placements]
         if len(names) != len(set(names)) or set(old) - set(names):
             raise ValueError('Composition repair must preserve existing placement names')
+        if composition.camera != shot.camera:
+            # An explicit repaired camera replaces the solved preset.
+            shot.framing = None
         shot.camera = composition.camera
         for placement in composition.placements:
             if placement.name not in old:
@@ -90,6 +103,10 @@ def apply_compositions(layouts, repaired, catalog):
                     key.rotation = tuple(v + new - base for v, new, base in zip(key.rotation, placement.rotation, previous.rotation))
                 if key.scale is not None:
                     key.scale = tuple(v * new / base for v, new, base in zip(key.scale, placement.scale, previous.scale))
+            if previous.relation is not None and (tuple(previous.location), tuple(previous.rotation),
+                                                  tuple(previous.scale)) != (tuple(placement.location),
+                                                  tuple(placement.rotation), tuple(placement.scale)):
+                previous.relation = None
             previous.location, previous.rotation, previous.scale = placement.location, placement.rotation, placement.scale
     return layouts
 
@@ -108,6 +125,26 @@ Otherwise set grip=null. For pickup/release use independent prop keys timed to t
 Use node animation when no suitable clip or rig is supplied, or contact requires custom poses.
 Do not animate mapped bones with node tracks at the same time. Root motion stays in placement keys.
 No tools, scripts or code. Do not rebuild the component geometry or enumerate every part as an object.
+PREFER INTENT OVER ARITHMETIC. For a placement that rests on, sits in, stands beside or attaches to another,
+set relation={relation, target, side?, gap, offset, surface_node?, second_target?, face?}; the compiler
+computes its rest location from measured bounds and support_surfaces and shifts its location keys with it.
+relation: on_top_of|supported_by (highest measured face that fits), inside (lowest fitting cavity face),
+under, beside|in_front_of|behind (same floor level, gap meters), attached_to|connected_to (touching face),
+aligned_with (side by side, shared front plane), between (needs second_target). Sides are the target's own
+axes seen from its front: right=+X, left=-X, front=-Y, back=+Y, top, bottom. face=placement turns to face
+it. Use surface_node to pick an exact supplied node (seat, shelf, tabletop). Leave the anchor root, e.g.
+floor or room, without relation. Relations cannot form cycles.
+For each shot also set framing={shot, subjects, side, focus?, move?, start, end?}: the compiler then
+solves the camera from the subjects' bounds across their motion, inside the portrait safe area (captions
+below 20%, UI right 15%). shot: establishing|wide|medium|close_up|extreme_close_up|over_the_shoulder|
+low_angle|high_angle|top_down|orthographic_side|cutaway|tracking|reveal|hero. subjects: placement names,
+the lead first (over_the_shoulder: [shoulder owner, looked-at]). side: the lead's front|front_left|
+front_right|left|right|back|back_left|back_right. move: static|push_in (inner change)|pull_out (context
+or result)|follow (subject crosses space). Only one move per shot. Keep side consistent across shots of
+the same subjects (180-degree rule). With framing set, camera is replaced by the solved one.
+When a shot carries direction, it is the director's decision: stage main_action so silent_read is true
+from the images alone, show before then after, use direction.shot as framing.shot and the placements of
+direction.subjects as framing subjects. Secondary actions stay small and never hide the main action.
 Each placement references ONE requirement and instantiates its existing asset hierarchy and rig.
 Include every requirement in each shot's required list. Reuse original identity and geometry.
 Coordinates and camera vectors remain Blender Z-up meters, front -Y. Locations/rotations of placements
@@ -169,10 +206,30 @@ def build_scene(layouts, plan, catalog, draft):
     from .unity_backend import compile_packet
     if [shot.shot_index for shot in layouts.shots] != list(range(len(plan.shots))):
         raise ValueError('Unity layouts must cover every storyboard shot once in order')
-    shots = []
+    shots, direction_warnings, previous_side = [], [], None
     for layout, brief in zip(layouts.shots, plan.shots):
         layout = layout.model_copy(deep=True)
         duration = brief.end - brief.start
+        directed = layout.framing is not None or any(p.relation is not None for p in layout.placements)
+        if directed:
+            unknown = sorted({p.requirement for p in layout.placements} - set(catalog))
+            if unknown:
+                raise ValueError('Unknown prepared assembly: ' + ', '.join(unknown))
+            notes = resolve_relations(layout.placements, catalog)
+            related = {p.name: p.relation.target for p in layout.placements if p.relation is not None
+                       and p.relation.relation in ('inside', 'attached_to', 'connected_to', 'on_top_of', 'supported_by')}
+            notes += check_layout(layout.placements, catalog, related=related)
+            if layout.framing is not None:
+                director = Director(layout.placements, catalog, plan.width, plan.height, duration)
+                layout.camera, camera_notes = director.solve(layout.framing)
+                notes += camera_notes
+                subjects = layout.framing.subjects
+                key = tuple(sorted({next(p.requirement for p in layout.placements if p.name == n) for n in subjects}))
+                side = action_side(layout.camera, [director.box_at(n, 0) for n in subjects])
+                if previous_side and previous_side[0] == key and side and previous_side[1] and side != previous_side[1]:
+                    notes.append('camera crosses the action line from the previous shot (screen direction flips)')
+                previous_side = (key, side)
+            direction_warnings += [f'Shot {layout.shot_index+1}: {note}' for note in dict.fromkeys(notes)]
         # Speech timing is accumulated floating point. Snap only sub-millisecond
         # endpoint error; do not shorten real motion or change any narration.
         keys = [key for item in [*layout.placements, *layout.labels, *layout.node_tracks] for key in item.keyframes]
@@ -240,7 +297,7 @@ def build_scene(layouts, plan, catalog, draft):
         music_style=plan.music_style, music_cues=plan.music_cues, effects=plan.effects,
         captions=plan.captions, voice_volume=draft.voice_volume, music_volume=draft.music_volume,
         duck_music=draft.duck_music, speech_enabled=draft.voice_mode == 'auto',
-        use_timed_voice=draft.voice_mode == 'auto', warnings=plan.warnings)
+        use_timed_voice=draft.voice_mode == 'auto', warnings=[*plan.warnings, *direction_warnings][:30])
     return scene
 
 
@@ -427,7 +484,8 @@ def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_re
             'assemblies': compact, 'shots': [{'shot_index': i, 'title': shot.title,
                 'duration': round(shot.end - shot.start, 6), 'setting': shot.setting, 'actions': shot.actions,
                 'required': sorted({e.requirement_id for e in shot.elements
-                                    if e.requirement_id and e.construction != 'overlay'})}
+                                    if e.requirement_id and e.construction != 'overlay'}),
+                **({'direction': shot.direction.model_dump(mode='json')} if shot.direction else {})}
                 for i, shot in enumerate(plan.shots)]}
     studio.save_project(pid, planning_detail='Unity: kiểm tra và chuẩn bị bố cục theo từng cảnh')
     layout_path = path / 'unity-layout.json'
