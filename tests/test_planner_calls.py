@@ -39,6 +39,39 @@ class PlannerCallsTests(unittest.TestCase):
             'reasoning_output_tokens': 40}})+'\n')
         return subprocess.CompletedProcess(command, 0)
 
+    def test_asset_schema_omits_clip_definitions_but_reads_old_checkpoints(self):
+        from codex_blender.asset_generation import GeneratedAssembly
+        from codex_blender.assetgen import AssetDesign
+        for model in (GeneratedAssembly, AssetDesign, ShotDesign):
+            schema = studio.strict_schema(model.model_json_schema())
+            self.assertNotIn('animation_clips', schema['properties'])
+            self.assertNotIn('AnimationClipUse', schema['$defs'])
+            self.assertNotIn('maxProperties', json.dumps(schema))
+        previous = GeneratedAssembly(description='Box', objects=self.design.objects, animation_clips=[])
+        self.assertEqual(GeneratedAssembly.model_validate_json(previous.model_dump_json()), previous)
+
+    def test_unity_clip_schema_remains_strict_and_local_mapping_stays_bounded(self):
+        from codex_blender.models import AnimationClipUse, SceneSpec
+        from codex_blender.unity_motion_channels import ChannelUnityLayout
+        for model in (ChannelUnityLayout, SceneSpec):
+            schema = studio.strict_schema(model.model_json_schema())
+            bones = schema['$defs']['AnimationClipUse']['properties']['humanoid_bones']
+            self.assertEqual(bones, {'type':'object', 'properties':{}, 'required':[], 'additionalProperties':False})
+        with self.assertRaises(ValueError):
+            AnimationClipUse(object='actor', clip='a'*24, end=1,
+                             humanoid_bones={str(i):str(i) for i in range(61)})
+
+    def test_schema_error_reports_field_without_switching_models(self):
+        def reject(command, **kwargs):
+            message = 'At schema path /properties/humanoid_bones, keyword "maxProperties" is not supported'
+            error = {'message':message, 'code':'invalid_json_schema'}
+            kwargs['stdout'].write(json.dumps({'type':'turn.failed','error':{'message':json.dumps(error)}}))
+            return subprocess.CompletedProcess(command, 1)
+        with patch.object(director.subprocess,'run',side_effect=reject) as worker:
+            with self.assertRaisesRegex(director.PlannerInterrupted,'maxProperties tại /properties/humanoid_bones'):
+                self.call(attempts=3)
+            worker.assert_called_once()
+
     def test_cli_uses_chosen_model_and_records_measured_usage(self):
         with patch.object(director.subprocess, 'run', side_effect=self.successful) as run:
             self.call()
@@ -380,6 +413,46 @@ class PlannerCallsTests(unittest.TestCase):
         data = json.loads((studio.project_path(self.pid)/'planner-usage.json').read_text(encoding='utf-8'))
         self.assertTrue(data['calls'][0]['timed_out'])
         self.assertEqual(data['summary']['unknown_usage_calls'], 1)
+
+    def test_new_assembly_timeout_reduces_context_switches_model_and_caches(self):
+        from codex_blender.asset_generation import GeneratedAssembly
+        task = {'requirement':{'label':'Cutaway', 'objects':[], 'missing':'Two independent shells'},
+                'models':[{'path':'candidate.glb','name':'Shell','tags':['shell']}],
+                'reference_details':[{'path':'candidate.glb','nodes':[{'name':'lid','bounds_z_up':[0,1]}],
+                                      'materials':['a'*70000]},
+                                     {'path':'small.glb','nodes':[{'name':'base'}],'materials':['b'*3000]}]}
+        value = GeneratedAssembly(description='Sample',objects=[{'name':'shell','kind':'sphere'}])
+        def respond(command, **kwargs):
+            if worker.call_count == 1:
+                Path(command[command.index('-o')+1]).write_text('{"objects":',encoding='utf-8')
+                raise subprocess.TimeoutExpired(command,kwargs['timeout'])
+            Path(command[command.index('-o')+1]).write_text(value.model_dump_json(),encoding='utf-8')
+            return subprocess.CompletedProcess(command,0)
+        env = {k:v for k,v in director.os.environ.items() if k != 'CODEX_PLANNER_TIMEOUT_SECONDS'}
+        with patch.dict(director.os.environ,env,clear=True), \
+             patch('codex_blender.planner_policy.model_catalog',return_value={**AVAILABLE,'gpt-6.3-astra':{}}), \
+             patch.object(director.subprocess,'run',side_effect=respond) as worker:
+            for _ in range(2):
+                self.assertEqual(director.call_planner(self.pid,self.draft,self.root,GeneratedAssembly,
+                    task,'Create a cutaway.','generate-vessel',attempts=1), value)
+        first, second = worker.call_args_list
+        self.assertEqual([first.kwargs['timeout'],second.kwargs['timeout']],[420,420])
+        self.assertIn('model="gpt-6.1-sol"',first.args[0])
+        self.assertIn('model="gpt-6.3-astra"',second.args[0])
+        self.assertLess(len(second.kwargs['input']),len(first.kwargs['input']))
+        self.assertNotIn('a'*70000,first.kwargs['input'])
+        self.assertIn('Two independent shells',second.kwargs['input'])
+        self.assertIn('lid',second.kwargs['input'])
+
+    def test_new_assembly_respects_explicit_limit_and_single_model_retry_budget(self):
+        from codex_blender.asset_generation import GeneratedAssembly
+        with patch.dict(director.os.environ,{'CODEX_PLANNER_TIMEOUT_SECONDS':'40'}), \
+             patch('codex_blender.planner_policy.model_catalog',return_value={'gpt-6.2-sol':{}}), \
+             patch.object(director.subprocess,'run',side_effect=subprocess.TimeoutExpired('codex',40)) as worker:
+            with self.assertRaises(director.PlannerTimedOut):
+                director.call_planner(self.pid,self.draft,self.root,GeneratedAssembly,
+                    {'requirement':{'label':'Cutaway'}},'Build.','generate-new',attempts=3,timeout_seconds=60)
+        self.assertEqual([c.kwargs['timeout'] for c in worker.call_args_list],[40,40])
 
     def test_retained_assembly_timeout_tries_one_other_model_and_caches_the_delta(self):
         from codex_blender.asset_generation import GeneratedAssembly

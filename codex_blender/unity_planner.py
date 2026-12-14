@@ -96,9 +96,16 @@ def apply_compositions(layouts, repaired, catalog):
 
 INSTRUCTIONS = '''Plan camera, placement and motion for the supplied storyboard shots using the supplied
 finished reusable assemblies. Unity, not Blender, assembles and renders the scenes. Return JSON only.
-Use only verified entries in available_animation_clips when that optional catalog is supplied.
-animation_clips select an exact clip id, placement, interval and explicit humanoid_bones mapping
-from Humanoid roles to the real rig_geometry bones. Otherwise retain ordinary node animation.
+When available_animation_clips is supplied, prefer a verified clip matching the action, mood and
+timing. Select its exact id, placement name, interval and rig from humanoid_rigs[requirement].
+Skip excluded_rigs pairs [requirement, rig]. Return humanoid_bones={} for that named rig.
+The compiler supplies the exact mapping.
+Trim using offset and speed, loop only cycles. Keep consecutive intervals adjacent without overlap.
+Match walk placement speed to planted feet. Set ground_feet=true except for airborne motion.
+For continuous one-hand carrying set grip={prop:placement name, hand:LeftHand or RightHand,
+handle:prop-local Z-up handle point in meters before scaling}. Author prop rotation/scale keys.
+Otherwise set grip=null. For pickup/release use independent prop keys timed to the contact.
+Use node animation when no suitable clip or rig is supplied, or contact requires custom poses.
 Do not animate mapped bones with node tracks at the same time. Root motion stays in placement keys.
 No tools, scripts or code. Do not rebuild the component geometry or enumerate every part as an object.
 Each placement references ONE requirement and instantiates its existing asset hierarchy and rig.
@@ -173,6 +180,21 @@ def build_scene(layouts, plan, catalog, draft):
         for key in keys:
             if abs(key.time - duration) < .001:
                 key.time = duration
+        for use in layout.animation_clips:
+            if not draft.use_mixamo:
+                raise ValueError('Mixamo chưa bật cho dự án này')
+            if abs(use.end - duration) < .001:
+                use.end = duration
+            if not use.humanoid_bones:
+                from .mixamo import rig_profiles, motion_review
+                placement = next((p for p in layout.placements if p.name == use.object), None)
+                profiles = rig_profiles(catalog.get(placement.requirement, {})) if placement else {}
+                if use.rig not in profiles:
+                    raise ValueError('Chọn đúng rig Humanoid được cung cấp hoặc dùng node_tracks')
+                geometry = catalog[placement.requirement]['rig_geometry'][use.rig]
+                if use.clip in motion_review(geometry):
+                    raise ValueError('Clip không phù hợp với tỷ lệ rig đã kiểm tra, hãy dùng node_tracks')
+                use.humanoid_bones = profiles[use.rig]
         for binding in layout.bindings:
             if abs(binding.end - duration) < .001:
                 binding.end = duration
@@ -336,6 +358,9 @@ def repair_cached_layouts(pid, draft, root, plan, catalog, layouts, task, planne
             'previous_layout': previous.model_dump(mode='json') if previous else None,
             'validation_error': errors[index],
         }
+        if draft.use_mixamo:
+            from .mixamo import planning_context
+            repair_task.update(planning_context(repair_task['assemblies']))
         try:
             fixed = planner(pid, draft, root, UnityLayout, repair_task,
                 INSTRUCTIONS+'\nPlan or repair ONLY the supplied shot for the current storyboard. '
@@ -404,9 +429,6 @@ def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_re
                 'required': sorted({e.requirement_id for e in shot.elements
                                     if e.requirement_id and e.construction != 'overlay'})}
                 for i, shot in enumerate(plan.shots)]}
-    if draft.use_mixamo:
-        from .mixamo import catalog as animation_catalog
-        task['available_animation_clips']=animation_catalog()['clips']
     studio.save_project(pid, planning_detail='Unity: kiểm tra và chuẩn bị bố cục theo từng cảnh')
     layout_path = path / 'unity-layout.json'
     context_path = path/'unity-layout-context.json'

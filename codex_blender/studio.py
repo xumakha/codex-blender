@@ -211,7 +211,9 @@ def strict_schema(schema):
     if isinstance(schema, dict):
         result = {}
         for k, v in schema.items():
-            if k in {"default", "title"}:
+            # Keep dictionary size constraints in local Pydantic validation.
+            # Codex rejects them even inside an unused definition.
+            if k in {"default", "title", "minProperties", "maxProperties"}:
                 continue
             if k in {"properties", "$defs"}:
                 result[k] = {name: strict_schema(child) for name, child in v.items()}
@@ -221,7 +223,7 @@ def strict_schema(schema):
             items = result.pop("prefixItems")
             result["items"] = items[0]
         if result.get("type") == "object":
-            result["required"] = list(result.get("properties", {}))
+            result["required"] = list(result.setdefault("properties", {}))
             result["additionalProperties"] = False
         return result
     if isinstance(schema, list):

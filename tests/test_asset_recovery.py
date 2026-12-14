@@ -232,6 +232,20 @@ class AssetRecoveryTests(unittest.TestCase):
     def state(self):
         return json.loads(next((studio.project_path(self.pid)/'asset-repairs').glob('*/state.json')).read_text(encoding='utf-8'))
 
+    def test_planner_timeout_retains_active_token_and_allows_other_assets(self):
+        from codex_blender.director import PlannerTimedOut
+        with self.assertRaisesRegex(recovery.AssetRepairExhausted,'deadline'):
+            self.run_asset(Mock(side_effect=PlannerTimedOut('deadline')))
+        state = self.state()
+        self.assertEqual(state['state'],'blocked')
+        self.assertTrue(state['active'])
+        self.assertEqual(state['history'][-1]['attempt'],state['active'])
+        with patch.object(recovery,'_run_export',side_effect=self.exported):
+            planner = Mock(return_value=self.original)
+            self.run_asset(planner)
+        self.assertIn(state['active'],planner.call_args_list[0].args[6])
+        self.assertEqual(self.state()['state'],'completed')
+
     def partial_arrow(self):
         from codex_blender.asset_preparation import ComponentLink
         from codex_blender.models import Rig

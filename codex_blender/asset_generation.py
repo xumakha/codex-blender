@@ -19,6 +19,51 @@ class GeneratedAssembly(ShotDesign):
     description: str = Field(min_length=1,max_length=3000)
     component_repairs: list[ComponentRepair] = Field(default_factory=list, max_length=40)
 
+
+def compact_generation_task(task, *, retry=False):
+    """Limit optional library examples, keeping exact requested dependencies and edits."""
+    from .asset_context import model_index
+    from .planner_input import task_json, input_bytes
+    requirement = task.get('requirement', {})
+    protected = {o.get('asset') for o in requirement.get('objects', [])}
+    brief = task_json(requirement)
+    models = task.get('models', [])
+    for item in models:
+        if any(item.get(k) and item[k] in brief for k in ('path', 'assembly_recipe')):
+            protected.add(item['path'])
+    # Preserve component paths and rig geometry of explicitly requested recipes.
+    by_path = {m['path']: m for m in models}
+    pending = list(protected)
+    while pending:
+        model = by_path.get(pending.pop(), {})
+        for part in model.get('prepared_assembly', {}).get('objects', []):
+            if part.get('asset') and part['asset'] not in protected:
+                protected.add(part['asset'])
+                pending.append(part['asset'])
+
+    def bounded(rows, budget, summary):
+        result = []
+        for row in rows:
+            size = input_bytes(task_json(row))
+            if row['path'] in protected:
+                result.append(row)
+            elif size <= budget:
+                result.append(row)
+                budget -= size
+            else:
+                result.append(summary(row))
+        return result
+
+    def node_index(detail):
+        return {'path':detail['path'], 'node_names':[n['name'] for n in detail.get('nodes', [])]}
+
+    result = dict(task)
+    if models:
+        result['models'] = bounded(models, 0 if retry else 16000, model_index)
+    if task.get('reference_details'):
+        result['reference_details'] = bounded(task['reference_details'], 0 if retry else 12000, node_index)
+    return result
+
 GENERATE='''Adapt ONE missing library assembly before screenplay; never regenerate the whole library.
 Existing models and compatible prepared rigs MUST be reused first, then procedural library modules.
 Only fill genuinely absent geometry, a missing skeletal rig or independently movable required parts. Reuse

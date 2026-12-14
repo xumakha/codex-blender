@@ -2,6 +2,7 @@
 import math
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, AfterValidator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 def finite(value: float) -> float:
@@ -263,6 +264,12 @@ class NodeTrack(Model):
     keyframes: list[Keyframe] = Field(min_length=1, max_length=100)
 
 
+class ClipGrip(Model):
+    prop: str = Field(min_length=1, max_length=100)
+    hand: Literal['LeftHand', 'RightHand']
+    handle: Vec3
+
+
 class AnimationClipUse(Model):
     object: str = Field(min_length=1,max_length=100)
     clip: str = Field(pattern=r'^[a-f0-9]{24}$')
@@ -271,6 +278,8 @@ class AnimationClipUse(Model):
     offset: Number = Field(default=0,ge=0)
     speed: Number = Field(default=1,ge=.1,le=4)
     loop: bool = True
+    ground_feet: bool = True
+    grip: ClipGrip | None = None
     rig: str | None = None
     humanoid_bones: dict[str,str] = Field(default_factory=dict,max_length=60)
 
@@ -288,7 +297,9 @@ class ShotDesign(Model):
     element_bindings: list[ElementBinding] = Field(default_factory=list, max_length=60)
     assembly_motions: list[AssemblyMotion] = Field(default_factory=list,max_length=30)
     node_tracks: list['NodeTrack'] = Field(default_factory=list, max_length=500)
-    animation_clips: list[AnimationClipUse] = Field(default_factory=list,max_length=60)
+    # Keep reading existing design/asset checkpoints. Only Unity layouts and
+    # assembled shots need clip choices in their structured output schemas.
+    animation_clips: SkipJsonSchema[list[AnimationClipUse]] = Field(default_factory=list,max_length=60)
 
     @model_validator(mode='after')
     def resolve_motions(self):
@@ -296,6 +307,7 @@ class ShotDesign(Model):
 
 
 class Shot(ShotBrief, ShotDesign):
+    animation_clips: list[AnimationClipUse] = Field(default_factory=list,max_length=60)
     # Explicit logical identity survives shared GLB paths and asset replacements.
     prepared_placements: dict[str, str] = Field(default_factory=dict)
 

@@ -3,10 +3,29 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from codex_blender.asset_generation import generation_context
+from codex_blender.asset_generation import compact_generation_task, generation_context
 
 
 class GenerationContextTests(unittest.TestCase):
+    def test_timeout_compaction_preserves_named_recipes_transitive_inputs_and_feedback(self):
+        parts = [{'path':'assembly.glb','assembly_recipe':'source.json',
+                  'prepared_assembly':{'objects':[{'asset':'link.glb'}], 'rigs':[{'name':'arm'}]}},
+                 {'path':'link.glb','prepared_assembly':{'objects':[{'asset':'tip.glb'}]}},
+                 {'path':'tip.glb','attachment_points':['end']},
+                 {'path':'retained.glb','attachment_points':['pivot']},
+                 {'path':'extra.glb','description':'other','prepared_assembly':{'objects':[{'name':'part'}]}}]
+        refs = [{'path':m['path'],'nodes':[{'name':'joint','bounds_z_up':[1,2]}]} for m in parts]
+        task = {'requirement':{'objects':[{'asset':'retained.glb'}], 'missing':'Use source.json'},
+                'repair_feedback':{'error':'hinge'},'models':parts,'reference_details':refs}
+        before = json.dumps(task)
+        reduced = compact_generation_task(task, retry=True)
+        self.assertEqual(reduced['models'][:-1], parts[:-1])
+        self.assertEqual(reduced['reference_details'][:-1], refs[:-1])
+        self.assertNotIn('prepared_assembly', reduced['models'][-1])
+        self.assertEqual(reduced['reference_details'][-1]['node_names'], ['joint'])
+        self.assertEqual(reduced['repair_feedback'], task['repair_feedback'])
+        self.assertEqual(json.dumps(task), before)
+
     def test_compact_recipe_round_trips_geometry_rig_and_motion_without_changing_library(self):
         import copy
         from codex_blender.asset_context import compact_model

@@ -390,6 +390,7 @@ def _design_key(value):
 
 def generate_with_recovery(pid, draft, root, requirement, models, planner):
     from . import studio
+    from .director import PlannerTimedOut
     from .asset_generation import GeneratedAssembly, GENERATE, generation_context, validate_generated
     from .library import asset_slug
     root = root.resolve()
@@ -478,7 +479,7 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
         state['remaining'] = max(0, limit-state.get('cycle_attempt', 0))
     elif state.get('state') == 'failed' and begin_rebuild():
         pass
-    elif state.get('state') in (None, 'failed', 'blocked', 'completed'):
+    elif state.get('state') in (None, 'failed', 'blocked', 'completed') and not state.get('active'):
         # A fresh, explicit retry gets a new bounded budget, retaining the last error.
         state.update(remaining=limit, cycle_attempt=0, active=None, rejected=[])
     else:
@@ -617,6 +618,12 @@ def generate_with_recovery(pid, draft, root, requirement, models, planner):
             return
         except ProcessPaused:
             raise
+        except PlannerTimedOut as exc:
+            # The planner already retried this exact request. Keep the active
+            # token and any staged files for resume, then work on other assets.
+            state['history'].append({'attempt': token, 'error': str(exc)[:3000]})
+            save('blocked', 'Hết thời gian dựng asset: '+requirement.label)
+            raise AssetRepairExhausted(f'{requirement.label}: {exc}') from exc
         except (ValueError, KeyError, TypeError) as exc:
             log = getattr(exc, 'log', '') or _tail(work/'blender-cpu.log') or _tail(work/'blender.log')
             if candidate is not None:

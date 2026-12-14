@@ -65,6 +65,33 @@ class UnityLayoutRecoveryTests(unittest.TestCase):
             self.catalog, self.layouts, self.task, call,
             lambda value, checked: self.saved.append(value.model_dump(mode='json')))
 
+    def test_verified_catalog_reaches_shot_and_named_profile_expands_before_render(self):
+        from codex_blender import mixamo
+        from codex_blender.models import AnimationClipUse
+        from codex_blender.unity_motion_channels import compact_layout, expand_layout
+        self.enterContext(patch.object(mixamo.config, 'DATA', self.root))
+        bones = list(mixamo.PROCEDURAL.values())
+        self.catalog['hero'].update(rigs={'body': bones}, rig_geometry={'body':dict.fromkeys(bones,{})})
+        self.draft.use_mixamo = True
+        clips = [{'id':'a'*24,'name':'Walk','length':1,'human_motion':True},
+                 {'id':'b'*24,'name':'Invalid','length':1,'human_motion':False}]
+        call = Mock(side_effect=self.repair)
+        with patch.object(mixamo,'catalog',return_value={'clips':clips}):
+            result = self.recover(call)
+        task = call.call_args.args[4]
+        self.assertEqual([c['name'] for c in task['available_animation_clips']], ['Walk'])
+        self.assertEqual(task['humanoid_rigs'], {'hero':{'body':mixamo.PROCEDURAL}})
+        result.shots[1].animation_clips = [AnimationClipUse(object='hero',clip='a'*24,rig='body',end=1)]
+        result = expand_layout(compact_layout(result))
+        scene = planner.build_scene(result,self.plan,self.catalog,self.draft)
+        self.assertEqual(scene.shots[1].animation_clips[0].humanoid_bones, mixamo.PROCEDURAL)
+        self.assertFalse(result.shots[1].animation_clips[0].humanoid_bones)
+        self.draft.use_mixamo = False
+        with self.assertRaisesRegex(ValueError,'Mixamo'):
+            planner.build_scene(result,self.plan,self.catalog,self.draft)
+        del self.catalog['hero']['rig_geometry']['body']['hand_L']
+        self.assertFalse(mixamo.planning_context(self.catalog))
+
     def test_only_missing_shots_are_repaired_and_validated_with_local_speech_times(self):
         original = self.layouts.model_dump(mode='json')
         call = Mock(side_effect=self.repair)

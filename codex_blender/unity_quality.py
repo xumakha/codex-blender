@@ -591,6 +591,9 @@ def review_scene(pid, draft, scene, catalog, root):
             task = repair_task(plan.shots[i], layout, reviews[i].issues, catalog,
                                samples=poses, warnings=reviews[i].warnings,
                                history=repair_history.get(i, [])[-3:])
+            if draft.use_mixamo:
+                from .mixamo import planning_context
+                task.update(planning_context(task['motion_geometry']))
             images = [folder/f'shot-{i+1:02d}.jpg']
             stage = 'unity-quality-'+key[:12]+f'-{i+1:02d}'
 

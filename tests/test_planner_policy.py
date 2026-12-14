@@ -133,6 +133,30 @@ class PlannerPolicyTests(unittest.TestCase):
         self.assertEqual(choice.model, 'gpt-6.2-sol')
         self.assertEqual(self.choice('generate-rig', {'rigs': [{}]}).model, 'gpt-6.1-sol')
 
+    def test_astra_escalation_preserves_normal_routes_and_bounded_effort(self):
+        catalog = {**AVAILABLE, 'gpt-6.2-sol': {}, 'gpt-6.3-astra': {}}
+        rig = {'rigs': [{}]}
+        self.assertEqual(choose_model('generate-prop', {}, available=catalog).model, 'gpt-6-luna')
+        routes = [choose_model('generate-rig', rig, available=catalog, retry=i) for i in range(3)]
+        self.assertEqual([(c.model, c.effort) for c in routes], [
+            ('gpt-6.2-sol', 'medium'), ('gpt-6.3-astra', 'medium'), ('gpt-6.3-astra', 'high')])
+        patch_choice = choose_model('unity-quality-repair', {}, schema='UnityShotRepair',
+                                    available=catalog, retry=3, has_images=True)
+        self.assertEqual((patch_choice.model, patch_choice.effort), ('gpt-6.3-astra', 'medium'))
+
+    def test_astra_respects_access_modalities_and_effort(self):
+        astra = 'gpt-6.3-astra'
+        catalog = {**AVAILABLE, astra: {'input_modalities':['text'],
+                                        'supported_reasoning_levels':[{'effort':'low'}]}}
+        def route(**options):
+            c = choose_model('generate-rig', {'rigs':[{}]}, retry=1, **options)
+            return c.model, c.effort
+        self.assertEqual(route(available=catalog), (astra, 'low'))
+        for options in ({'available':{}}, {'available':catalog, 'excluded':{astra}},
+                        {'available':catalog, 'has_images':True}):
+            self.assertEqual(route(**options), ('gpt-6.1-sol','high'))
+        self.assertEqual(choose_model('generate-rig', {}, available={astra:{}}).model, astra)
+
     def test_unavailable_model_can_fall_back_without_treating_quota_as_unavailability(self):
         self.assertTrue(model_unavailable("The gpt-6.1-sol model is not supported when using Codex with a ChatGPT account."))
         self.assertTrue(model_unavailable('model_not_found'))

@@ -18,7 +18,9 @@ relationships accurate. Preserve every requested scene, action and spoken senten
 shorten speech or accelerate animation. Use simple readable staging and few camera moves.
 Output concise descriptions. Avoid redundant prose and unnecessary geometry or keyframes.
 '''
-TIERS = (('gpt-6-luna',), ('gpt-6.1-terra',), ('gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-sol'))
+TIERS = (('gpt-6-luna',), ('gpt-6.1-terra',), ('gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-sol'),
+         ('gpt-6.3-astra',))
+ASTRA_TIER = 3
 _UNAVAILABLE = {}
 _LOCK = threading.RLock()
 
@@ -179,15 +181,11 @@ def choose_model(stage, task, *, schema='', has_images=False, retry=0, available
     repair = feedback.get('repair_attempt', len(feedback.get('rejected_designs', [])))
     repair = max(0, repair) if isinstance(repair, int) else 0
     escalation = max(retry, repair, int(bool(feedback.get('error'))))
-    wanted = min(2, tier+escalation)
-    effort = 'high' if tier+escalation > 2 else 'medium'
+    demand = tier + escalation
     if purpose == 'scene_patch':
         # Existing poses and geometry are supplied. Raising reasoning effort
         # on each visual pass spends its deadline on unchanged context.
-        wanted = min(2, tier + max(retry, repair))
-        effort = 'medium'
-    if purpose in ('review', 'image_inventory') and not escalation:
-        effort = 'low'
+        demand = tier + max(retry, repair)
     if escalation:
         reason += ' · tăng năng lực sau lỗi'
     catalog = model_catalog() if available is None else available
@@ -196,7 +194,10 @@ def choose_model(stage, task, *, schema='', has_images=False, retry=0, available
         home = os.environ.get('CODEX_HOME', str(Path.home()/'.codex'))
         unavailable.update(model for (owner, model), until in _UNAVAILABLE.items()
                            if owner == home and until > time.monotonic())
-    order = [wanted, *range(wanted+1, len(TIERS)), *range(wanted-1, -1, -1)]
+    # Never guess Astra access when the local CLI catalog is missing or stale.
+    highest = ASTRA_TIER if any(name in catalog for name in TIERS[ASTRA_TIER]) else ASTRA_TIER-1
+    wanted = min(highest, demand)
+    order = [wanted, *range(wanted+1, highest+1), *range(wanted-1, -1, -1)]
     for actual in order:
         # When no CLI catalog exists, use the documented stable Sol identifier.
         candidates = TIERS[actual] if catalog or actual != 2 else ('gpt-6.1-sol', 'gpt-6-sol')
@@ -207,7 +208,13 @@ def choose_model(stage, task, *, schema='', has_images=False, retry=0, available
             if has_images and 'input_modalities' in metadata and 'image' not in metadata['input_modalities']:
                 continue
             supported = {v.get('effort') for v in metadata.get('supported_reasoning_levels', [])}
-            selected = effort
+            # Try Astra at medium before increasing effort. Retain the previous
+            # Sol high retry if Astra is unavailable or cannot read the input.
+            selected = 'medium'
+            if purpose in ('review', 'image_inventory') and not escalation:
+                selected = 'low'
+            elif purpose != 'scene_patch' and demand > max(2, actual):
+                selected = 'high'
             if supported and selected not in supported:
                 selected = next((e for e in ('medium', 'low', 'high') if e in supported), None)
                 if selected is None:

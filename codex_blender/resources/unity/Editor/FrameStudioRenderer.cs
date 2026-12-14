@@ -33,6 +33,7 @@ namespace FrameStudio.Editor
         static readonly List<Tuple<int, float, string>> reviews = new List<Tuple<int, float, string>>();
         static double nextPoll, started;
         static bool busy;
+        static bool warmup;
         public static bool IsRendering => request != null;
 
         static FrameStudioRenderer()
@@ -123,6 +124,7 @@ namespace FrameStudio.Editor
             request = value;
             previousScene = SceneManager.GetActiveScene();
             currentShot = -1; frame = 0; reviewIndex = 0;
+            warmup = true;
             started = EditorApplication.timeSinceStartup;
             Application.runInBackground = true;
             int width = (int)packet["width"], height = (int)packet["height"];
@@ -243,10 +245,17 @@ namespace FrameStudio.Editor
             foreach (var item in targets) item.target.name = item.name;
         }
 
+        static void CloseShot()
+        {
+            if (timeline)
+                foreach (var player in timeline.clipPlayers) if (player) player.Release();
+            if (scene.IsValid()) EditorSceneManager.CloseScene(scene, true);
+        }
+
         static void BuildShot(int index)
         {
             if (currentShot == index) return;
-            if (scene.IsValid()) EditorSceneManager.CloseScene(scene, true);
+            CloseShot();
             scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
             // Other open scenes (including a preview interrupted by reload) must not
             // contribute geometry or lights to this shot. Preserve the user's scenes.
@@ -355,15 +364,41 @@ namespace FrameStudio.Editor
                     .FirstOrDefault(c=>c.name==(string)use["clip_name"]);
                 if (!clipPlayers.TryGetValue(owner,out var player))
                 {
-                    player=importedRoots[owner].gameObject.AddComponent<FrameStudioClipPlayer>();
+                    // Rigid mesh wrappers may have the same names as the bones.
+                    // Build the avatar on the declared armature only.
+                    var actor=string.IsNullOrEmpty(rig) ? importedRoots[owner] : Find(importedRoots[owner],rig);
+                    player=actor.gameObject.AddComponent<FrameStudioClipPlayer>();
                     var mapping=new Dictionary<string,Transform>();
                     if (use["humanoid_bones"] is JObject declared)
                         foreach (var pair in declared.Properties()) mapping[pair.Name]=Find(importedRoots[owner],(string)pair.Value,rig);
-                    player.Initialize(importedRoots[owner],mapping);clipPlayers[owner]=player;
+                    // Some armatures have an independent neck mesh joint beside the head.
+                    if (mapping.TryGetValue("Neck",out var neck) && !mapping["Head"].IsChildOf(neck))
+                        mapping.Remove("Neck");
+                    var metadata = shot["objects"].First(o => (string)o["name"]==owner)["assembly_metadata"];
+                    foreach (var role in new[]{"LeftFoot","RightFoot"})
+                        if (mapping.TryGetValue(role,out var foot) && metadata?["spatial"]?[foot.name]?["bounds"] is JArray bounds)
+                            player.RegisterSole(importedRoots[owner],mapping["Hips"],foot,
+                                FrameStudioTimeline.Position(FrameStudioTimeline.Vector(bounds[0],Vector3.zero)),
+                                FrameStudioTimeline.Position(FrameStudioTimeline.Vector(bounds[1],Vector3.zero)));
+                    player.Initialize(actor,mapping);clipPlayers[owner]=player;
                     timeline.clipPlayers.Add(player);
                 }
+                Transform prop=null, hand=null;
+                Vector3 handle=Vector3.zero, palm=Vector3.zero;
+                if (use["grip"] is JObject grip)
+                {
+                    prop=objects[(string)grip["prop"]];
+                    string bone=(string)use["humanoid_bones"][(string)grip["hand"]];
+                    hand=Find(importedRoots[owner],bone,rig);
+                    var geometry=shot["objects"].First(o => (string)o["name"]==owner)["assembly_metadata"]["rig_geometry"][rig][bone];
+                    var center=(FrameStudioTimeline.Vector(geometry["head"],Vector3.zero)
+                               +FrameStudioTimeline.Vector(geometry["tail"],Vector3.zero))*.5f;
+                    palm=hand.InverseTransformPoint(importedRoots[owner].TransformPoint(FrameStudioTimeline.Position(center)));
+                    handle=FrameStudioTimeline.Position(FrameStudioTimeline.Vector(grip["handle"],Vector3.zero));
+                }
                 player.Add(clip,(float)use["start"],(float)use["end"],(float?)use["offset"]??0,
-                    (float?)use["speed"]??1,(bool?)use["loop"]??true);
+                    (float?)use["speed"]??1,(bool?)use["loop"]??true,(bool?)use["ground_feet"]??true,
+                    prop,hand,handle,palm);
             }
             var cameraObject = new GameObject("Frame Studio Camera"); cameraObject.transform.SetParent(root.transform, false);
             var camera = cameraObject.AddComponent<Camera>();
@@ -409,6 +444,12 @@ namespace FrameStudio.Editor
             var renderRequest = new UniversalRenderPipeline.SingleCameraRequest { destination = texture };
             if (!RenderPipeline.SupportsRenderRequest(timeline.sceneCamera, renderRequest))
                 throw new InvalidOperationException("The active Unity render pipeline does not support URP camera rendering");
+            // Initialize URP material state before reading the first skinned frame.
+            if (warmup && timeline.clipPlayers.Count > 0)
+            {
+                RenderPipeline.SubmitRenderRequest(timeline.sceneCamera, renderRequest);
+                warmup = false;
+            }
             RenderPipeline.SubmitRenderRequest(timeline.sceneCamera, renderRequest);
             if ((string)request["mode"] == "preview")
             {
@@ -430,10 +471,11 @@ namespace FrameStudio.Editor
                 File.WriteAllText(path + ".pose.json", new JObject {
                     ["time"] = at, ["measurement_coordinates"] = "Unity world; screen rect viewport 0..1; bounding overlap is advisory",
                     ["objects"] = measurements,
-                    ["joints"] = new JArray(timeline.bindings.Where(b => b.calibrated).Select(b =>
-                        new JObject { ["name"] = b.target.name,
-                            ["position"] = new JArray(b.target.position.x,b.target.position.y,b.target.position.z),
-                            ["rotation"] = new JArray(b.target.localRotation.x,b.target.localRotation.y,b.target.localRotation.z,b.target.localRotation.w) }))
+                    ["joints"] = new JArray(timeline.bindings.Where(b => b.calibrated).Select(b => b.target)
+                        .Concat(timeline.clipPlayers.SelectMany(p => p.MappedBones)).Distinct().Select(t =>
+                        new JObject { ["name"] = t.name,
+                            ["position"] = new JArray(t.position.x,t.position.y,t.position.z),
+                            ["rotation"] = new JArray(t.localRotation.x,t.localRotation.y,t.localRotation.z,t.localRotation.w) }))
                 }.ToString(Formatting.None));
             }
             var old = RenderTexture.active;
@@ -463,7 +505,7 @@ namespace FrameStudio.Editor
 
         static void Finish(bool refresh = true)
         {
-            if (scene.IsValid()) EditorSceneManager.CloseScene(scene, true);
+            CloseShot();
             if (previousScene.IsValid() && previousScene.isLoaded) SceneManager.SetActiveScene(previousScene);
             if (texture) { texture.Release(); UnityEngine.Object.DestroyImmediate(texture); }
             if (pixels) UnityEngine.Object.DestroyImmediate(pixels);

@@ -405,8 +405,9 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
     rate_limit_retries = 0
     timeout_retries = 0
     timed_out_model = None
+    assembly = model.__name__ == 'GeneratedAssembly'
     retry_timeout = (model.__name__ in {'ShotVisualRepair', 'PreviewReview', 'UnityShotRepair', 'UnityQualityReview'}
-                     or model.__name__ == 'GeneratedAssembly' and bool(task.get('requirement', {}).get('objects'))
+                     or assembly
                      or stage.startswith(('screenplay', 'shot-', 'unity-layout', 'assets')))
     if stage == 'assets-expanded' and (len(task.get('unresolved_requirements', [])) > 1
                                       or len(task.get('models', [])) > 1):
@@ -418,16 +419,19 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
         from .planner_policy import compact_scene_context
         task = compact_scene_context(task)
     task_json = encode_task(task)
+    large_assembly = assembly and input_bytes(task_json) > 64000
+    if large_assembly:
+        from .asset_generation import compact_generation_task
+        task_json = encode_task(compact_generation_task(task))
     try:
-        timeout = int(os.environ.get('CODEX_PLANNER_TIMEOUT_SECONDS', '180'))
-        if timeout <= 0:
+        configured_timeout = int(os.environ.get('CODEX_PLANNER_TIMEOUT_SECONDS', '180'))
+        if configured_timeout <= 0:
             raise ValueError()
     except ValueError:
         raise ValueError('CODEX_PLANNER_TIMEOUT_SECONDS phải là số giây lớn hơn 0.')
     if timeout_seconds is not None:
         if not isinstance(timeout_seconds, int) or timeout_seconds <= 0:
             raise ValueError('Planner timeout_seconds phải là số giây nguyên lớn hơn 0.')
-        timeout = min(timeout, timeout_seconds)
     for attempt in range(attempts):
         checkpoint(pid)
         planner_input = full_instructions+feedback+'\nINPUT:\n'+task_json
@@ -443,7 +447,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
             checkpoint(pid)
             try:
                 choice = choose_model(stage, task, schema=model.__name__, has_images=bool(images),
-                                      retry=attempt, excluded=excluded)
+                                      retry=attempt + (timeout_retries if assembly else 0), excluded=excluded)
             except ValueError as exc:
                 if timed_out_model in excluded:
                     excluded.remove(timed_out_model)
@@ -451,6 +455,12 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                     continue  # A single available model can still retry once.
                 raise PlannerInterrupted(str(exc)) from exc
             studio.save_project(pid, planner_current={**choice.as_dict(), 'stage': stage, 'active': True})
+            timeout = configured_timeout
+            if (assembly and 'CODEX_PLANNER_TIMEOUT_SECONDS' not in os.environ
+                    and (large_assembly or choice.tier >= 2 or timeout_retries)):
+                timeout = 420
+            if timeout_seconds is not None:
+                timeout = min(timeout, timeout_seconds)
             timed_out = False
             result = path / f"{stage}-{uuid.uuid4().hex}.json"
             cmd = launch + ["exec", "--json", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check"]
@@ -464,7 +474,7 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
             with log_path.open('a', encoding='utf-8') as log:
                 log.write(f'\n--- {stage}, attempt {attempt+1} ---\n')
                 log.write(f'Planner route: model={choice.model}, effort={choice.effort}, service_tier=default; {choice.reason}\n')
-                log.write(f"Planner input: {len(task_json.encode('utf-8'))} task bytes; {len(full_instructions.encode('utf-8'))} instruction bytes\n");log.flush()
+                log.write(f"Planner input: {input_bytes(task_json)} task bytes; {input_bytes(full_instructions)} instruction bytes; limit={timeout}s\n");log.flush()
                 try:
                     process = run_planner(cmd, log_path=log_path, offset=offset, result=result,
                         input=planner_input,
@@ -496,9 +506,22 @@ def call_planner(pid, draft, root, model, task, instructions, stage, validate=No
                 timeout_retries += 1
                 timed_out_model = choice.model
                 excluded.add(choice.model)
+                if assembly:
+                    from .asset_generation import compact_generation_task
+                    smaller = encode_task(compact_generation_task(task, retry=True))
+                    if input_bytes(smaller) < input_bytes(task_json):
+                        task_json = smaller
+                    planner_input = full_instructions+feedback+'\nINPUT:\n'+task_json
                 with log_path.open('a', encoding='utf-8') as log:
                     log.write('\nPlanner fallback: timed out before valid JSON; retrying this step once.\n')
                 continue
+            if incomplete and 'invalid_json_schema' in tail:
+                checkpoint(pid)
+                detail = re.search(r'At schema path ([\w/$.-]+), keyword [\\"]*([\w.-]+)', tail)
+                hint = f' ({detail[2]} tại {detail[1]})' if detail else ''
+                raise PlannerInterrupted(
+                    f'Codex từ chối schema JSON của bước {stage}{hint}. '
+                    'Cần sửa schema trước khi thử lại. Các bước đã xong được giữ lại.')
             if not timed_out and incomplete and model_unavailable(tail):
                 excluded.add(choice.model)
                 suppress_model(choice.model)

@@ -21,6 +21,21 @@ mapping rõ ràng từ vai trò Humanoid tới xương thật. Clip được l�
 đối bằng Playables, giữ chuyển động root trong placement; xương do clip điều khiển không
 được nhận node track trùng. Khi chưa có clip phù hợp, dùng chuyển động đã có.
 
+Để nhập cả thư mục FBX có sẵn, chạy lệnh sau từ thư mục dự án với môi trường Python
+của Studio. Thay đường dẫn bằng thư mục nguồn. Lệnh bỏ qua các file trùng nội dung,
+giữ nguyên bản gốc và đồng bộ một lần. Mở Unity liên kết để cập nhật catalog.
+
+```powershell
+python -c "from codex_blender.mixamo import import_directory; print(import_directory(r'..\t04_template3dvideo\Assets\TuLanh\Animations\Mixamo'))"
+```
+
+Planner nhận clip Humanoid theo từng cảnh có rig phù hợp. Với rig chuẩn của thư viện,
+chọn tên rig và để `humanoid_bones={}` để compiler điền mapping. `ground_feet` bám theo
+biên đế giày đã xuất, có thể tắt cho động tác trên không. Khi xách đồ bằng một tay,
+`grip` chỉ định tên đạo cụ, tay và điểm cầm trong hệ tọa độ cục bộ của đạo cụ.
+Kết quả kiểm tra tại `studio-data/mixamo-reviews/` lưu các ID clip cần loại theo vị trí
+khớp của từng rig. Danh sách này chỉ lọc lựa chọn tự động, giữ nguyên FBX và cảnh đã lưu.
+
 Trong **Cài đặt → Nano Banana 3**, có công tắc dịch vụ Gemini, lưu/xóa key, kiểm tra kết nối,
 kiểu texture `photogrammetry`/`splats` và đầu ra 1K/2K/4K/8K. Chọn thêm **Hỗ trợ texture + UV**
 cho dự án cần dùng. Đây là tạo texture trên mesh hiện có: Blender tạo UV và atlas màu gốc,
@@ -294,7 +309,9 @@ Kiểm kê assets lưu riêng từng mục trong `inventory-state.json` của d�
 
 Lập kịch bản dùng dàn ý ngắn với ID phân đoạn nguồn, ID asset và ID lời đọc; tool lấy lại nội dung gốc tại máy. Lượt viết cảnh nhận tối đa 4 cảnh để giảm số lần gọi AI, nhưng từng cảnh được kiểm tra và lưu riêng trong `screenplay-work/`. Nếu một cảnh sai, chỉ các cảnh chưa đạt được gửi lại; cảnh đã đạt và dàn ý được dùng lại khi tiếp tục. Tool tự điền đường dẫn model, rig, số lượng, giọng đọc mặc định và timeline liên tục; mốc cảnh/lời thoại rõ trong prompt được giữ đúng. Không có mốc thì thời gian ban đầu là ước tính, sau đó được nối dài theo audio thật. Cả quy trình dùng thư viện và Full AI dùng cơ chế này. Kịch bản hoàn chỉnh đã lưu trước đó vẫn được kiểm tra và dùng lại; không xóa assets hoặc frame render. Số cảnh hoàn thành xuất hiện trong tiến độ. Cơ chế giảm dữ liệu lặp và phạm vi sửa lỗi; tốc độ thực tế phụ thuộc nội dung và dịch vụ AI, không cam kết tỷ lệ tăng tốc cố định.
 
-Model và mức suy luận được tự chọn cho **từng lượt lập kế hoạch**, áp dụng cả dựng asset, tự sửa, viết kịch bản, dựng cảnh và kiểm tra ảnh. Asset/cảnh đơn giản ưu tiên `gpt-6-luna` với `medium`; đọc ảnh hoặc lắp ráp/phối hợp nhiều phần dùng `gpt-6.1-terra` với `low`/`medium`; rig mới, cơ cấu/cắt lớp phức tạp dùng Sol khả dụng với `medium`. Khi kiểm tra thất bại, tool nâng dần Luna → Terra → Sol, rồi mới tăng tới `high`; không tự chọn Max/Ultra. Chuyển động đơn giản trên rig đã có dùng Terra. Tool đọc model và mức suy luận hỗ trợ từ catalog CLI, bỏ qua model bị tài khoản từ chối và thử model còn khả dụng; lỗi quota/mạng vẫn giữ checkpoint. Các tham số chỉ ghi đè cho lệnh của tool, không sửa `~/.codex/config.toml`.
+Studio tự chọn model cho **từng lượt lập kế hoạch**. Việc đơn giản ưu tiên `gpt-6-luna`. Đọc ảnh, lắp ráp nhiều phần và chuyển động đơn giản trên rig có sẵn dùng `gpt-6.1-terra`. Rig mới, cơ cấu phức tạp và cảnh cắt lớp bắt đầu với Sol ở mức `medium`.
+
+Khi phải thử lại, Studio nâng dần từ Luna qua Terra, Sol rồi đến `gpt-6.3-astra` nếu catalog Codex CLI có model này. Ví dụ, lần sửa đầu tiên sau khi dựng rig mới thất bại dùng Astra ở mức `medium`. Nếu Astra không khả dụng, Studio vẫn có thể dùng Sol ở mức `high`. Sửa cục bộ bố cục ưu tiên `medium`. Studio kiểm tra khả năng nhận ảnh và mức suy luận được hỗ trợ, giữ checkpoint khi gặp lỗi mạng hoặc hết hạn mức, và chỉ đặt model cho từng lệnh mà không sửa `~/.codex/config.toml`.
 
 Ưu tiên hình dễ nhận diện, đúng chức năng và chuyển động; giảm chi tiết trang trí, vật liệu phức tạp và keyframe thừa. Thumbnail asset mới dùng 256×256, 4 samples. Cảnh chỉ nhận recipe của các asset cần trong cảnh đó, giữ nguyên prompt, lời đọc và các ràng buộc. Những cảnh/asset đã kiểm tra vẫn dùng lại qua checkpoint.
 
@@ -342,10 +359,17 @@ Unity chờ tối đa 180 giây mặc định, cấu hình qua `CODEX_UNITY_QUAL
 nếu `CODEX_PLANNER_TIMEOUT_SECONDS` ngắn hơn thì dùng giới hạn ngắn hơn. Timeout vẫn
 giữ kết quả đã hoàn thành để tiếp tục, không bỏ qua kiểm tra ảnh thật sau khi sửa.
 
-Mỗi lượt gọi AI có giới hạn mặc định 180 giây, bao gồm kiểm kê, tạo asset và lập cảnh.
-Có thể đặt `CODEX_PLANNER_TIMEOUT_SECONDS` để thay đổi; giới hạn riêng của từng bước
-vẫn áp dụng nếu ngắn hơn. Khi hết giờ, tool dừng cả CLI con của đúng lượt gọi đó,
-giữ checkpoint và áp dụng cơ chế thử lại/chuyển model hiện có của bước tương ứng.
+Mỗi lượt gọi AI mặc định có 180 giây. Riêng bước dựng asset có 420 giây nếu dữ liệu
+đầu vào vượt 64.000 byte, sử dụng Sol hoặc Astra, hoặc đang thử lại sau timeout.
+`CODEX_PLANNER_TIMEOUT_SECONDS` đặt thời gian chờ cho mọi lượt gọi, kể cả dựng asset.
+Giới hạn riêng của từng bước vẫn áp dụng nếu ngắn hơn.
+
+Khi hết giờ, Studio dừng CLI con thuộc đúng lượt gọi đó và giữ JSON hoàn chỉnh nếu có.
+Nếu chưa có JSON hợp lệ khi dựng asset mới hoặc bổ sung asset cũ, Studio thử lại
+tối đa một lần, ưu tiên model khác và rút gọn tài liệu tham khảo phụ. Các bộ phận
+đã có, nguồn được chỉ định và phản hồi sửa lỗi vẫn được giữ. Nếu cả hai lần đều
+hết giờ, Studio tiếp tục các asset độc lập rồi báo những mục còn thiếu. Lần tiếp tục
+sau dùng lại checkpoint của mục đang dở.
 Kiểm kê assets tự đổi model và thử lại tối đa một lần khi chưa nhận JSON hoàn chỉnh.
 Riêng `assets-expanded` chia trước các nhóm requirement lớn; nếu timeout, tool tự tách
 từng requirement rồi chia nhỏ trang model, giữ nguyên mỗi recipe/rig. Không gửi lại cùng
