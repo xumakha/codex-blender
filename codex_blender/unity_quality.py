@@ -488,6 +488,12 @@ def review_scene(pid, draft, scene, catalog, root):
         layouts = layouts_from_scene(scene,catalog)
         studio.save_project(pid,planning_detail=f'Unity: kiểm tra hình dạng, tiếp xúc và hành động, lượt {attempt+1}')
         output = _preview(pid,scene,root,folder)
+        try:
+            # Previsualization artifact for the user; never part of the review key or verdict.
+            from .storyboard import build as build_storyboard
+            build_storyboard(output, scene.model_dump(mode='json')['shots'], folder/'storyboard.jpg')
+        except (OSError, ValueError, KeyError):
+            pass
         reviews = []
         policy_path = folder/'review-policy.json'
         prior_policy = json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.exists() else {}
