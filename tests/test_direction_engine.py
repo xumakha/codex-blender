@@ -194,6 +194,15 @@ class CameraTests(unittest.TestCase):
             self.assertLess(key.location[2], 2.8, warnings)
         self.assertFalse([w for w in warnings if 'room.back_wall' in w or 'inside' in w], warnings)
 
+    def test_enclosing_subject_is_context_not_the_framing_box(self):
+        # Listing the room as a subject must not shrink the girl to room scale.
+        room, girl = placement('room'), placement('girl')
+        director = self.director(room, girl)
+        self.assertEqual(director.framed(['room', 'girl']), ['girl'])
+        camera, _ = director.solve(Framing(shot='wide', subjects=['room', 'girl']))
+        alone, _ = self.director(room, girl).solve(Framing(shot='wide', subjects=['girl']))
+        self.assertEqual(camera.location, alone.location)
+
     def test_over_the_shoulder_needs_two_subjects(self):
         with self.assertRaisesRegex(ValueError, 'over_the_shoulder'):
             self.director(placement('girl')).solve(Framing(shot='over_the_shoulder', subjects=['girl']))

@@ -234,8 +234,17 @@ class Director:
             found.update(k.time for k in self.placements[name].keyframes if start <= k.time <= end)
         return sorted(found)
 
+    def framed(self, names):
+        """Subjects that drive the framing box: an enclosing set (a room around the others) is context only."""
+        if len(names) < 2:
+            return list(names)
+        boxes = {n: self.box_at(n, 0) for n in names}
+        kept = [n for n in names if not any(o != n and _inside(center(boxes[o]), boxes[n]) for o in names)]
+        return kept or list(names)
+
     def subject_box(self, names, start, end, focus):
         boxes = []
+        names = self.framed(names)
         for index, name in enumerate(names):
             for time in self.times([name], start, end):
                 box = self.box_at(name, time)
@@ -307,9 +316,10 @@ class Director:
             return [key(start, whole, fill)]
         if move == 'follow':
             # Constant subject size along the path: one distance from the largest instantaneous box.
-            times = self.times(framing.subjects, start, end)
+            framed = self.framed(framing.subjects)
+            times = self.times(framed, start, end)
             boxes = {t: _union([_crop(self.box_at(n, t), focus) if i == 0 else self.box_at(n, t)
-                                for i, n in enumerate(framing.subjects)]) for t in times}
+                                for i, n in enumerate(framed)]) for t in times}
             biggest = max(boxes.values(), key=lambda b: math.dist(b[0], b[1]))
             reference = key(start, biggest, fill)
             offset = [e - c for e, c in zip(reference.location, center(biggest))]
@@ -345,8 +355,9 @@ class Director:
 
     def _occluders(self, framing, time):
         """(name, world box) pairs that can block the view; enclosing sets contribute their parts."""
-        subjects = set(framing.subjects)
-        centers = [center(self.box_at(s, time)) for s in framing.subjects]
+        framed = self.framed(framing.subjects)
+        subjects = set(framed)
+        centers = [center(self.box_at(s, time)) for s in framed]
         found = []
         for name, p in self.placements.items():
             if name in subjects or not p.visible:
@@ -389,7 +400,7 @@ class Director:
             past = 0.0  # fraction of eye->target the eye must travel to clear the occluders
             for box in (b for _, b, _ in self._occluders(framing, k.time)):
                 grown = [[v-.02 for v in box[0]], [v+.02 for v in box[1]]]
-                for s in framing.subjects:
+                for s in self.framed(framing.subjects):
                     goal = center(self.box_at(s, k.time))
                     if _segment_entry(eye, goal, grown) is None:
                         continue
@@ -412,20 +423,21 @@ class Director:
 
     def _check(self, framing, keys):
         problems = []
+        framed = self.framed(framing.subjects)
         for k in (keys[0], keys[-1]):
             eye = k.location
             for name, box, part in self._occluders(framing, k.time):
                 if _inside(eye, box, .02 if part else 0):
                     problems.append(f'camera at t={k.time:g}s is inside {name}')
                     continue
-                for s in framing.subjects:
+                for s in framed:
                     if _segment_hits(eye, center(self.box_at(s, k.time)), box):
                         problems.append(f'{name} may hide {s} at t={k.time:g}s')
-            for s in framing.subjects:
+            for s in framed:
                 rect = project(eye, k.target, k.lens, self.aspect, self.box_at(s, k.time), ortho_scale=k.ortho_scale)
                 if rect is None:
                     problems.append(f'{s} is behind the camera at t={k.time:g}s')
-                elif rect[3]-rect[1] < .10 and len(framing.subjects) > 1 and framing.shot != 'establishing':
+                elif rect[3]-rect[1] < .10 and len(framed) > 1 and framing.shot != 'establishing':
                     problems.append(f'{s} fills only {rect[3]-rect[1]:.0%} of the frame height at t={k.time:g}s')
         return problems
 
