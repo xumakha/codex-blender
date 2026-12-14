@@ -44,6 +44,34 @@ namespace FrameStudio.Editor
             if (current==stamp)return;stamp=current;
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);Export();
         }
+        static readonly System.Collections.Generic.Dictionary<string,float> strides=new System.Collections.Generic.Dictionary<string,float>();
+
+        // Stance-foot ground speed per unit humanScale, measured on the clip's own skeleton.
+        // "In place" Mixamo cycles report no averageSpeed, yet walking feet still travel.
+        static float Stride(string path, AnimationClip clip)
+        {
+            if (!clip.isHumanMotion) return 0;
+            string key=path+"|"+clip.name+"|"+File.GetLastWriteTimeUtc(path).Ticks;
+            if (strides.TryGetValue(key,out float known)) return known;
+            float result=0; GameObject actor=null;
+            try
+            {
+                var model=AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                var avatar=AssetDatabase.LoadAllAssetsAtPath(path).OfType<Avatar>().FirstOrDefault(a=>a.isValid&&a.isHuman);
+                if (model&&avatar)
+                {
+                    actor=UnityEngine.Object.Instantiate(model); actor.hideFlags=HideFlags.HideAndDontSave;
+                    var animator=actor.GetComponent<Animator>()??actor.AddComponent<Animator>();
+                    animator.avatar=avatar;
+                    float scale=animator.humanScale>0?animator.humanScale:1;
+                    result=FrameStudio.FrameStudioClipPlayer.StanceSpeed(animator,clip)/scale;
+                }
+            }
+            catch (Exception error) { Debug.LogWarning("Frame Studio stride measurement skipped for "+path+": "+error.Message); }
+            finally { if (actor) UnityEngine.Object.DestroyImmediate(actor); }
+            strides[key]=result; return result;
+        }
+
         public static void Export()
         {
             if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
@@ -63,7 +91,8 @@ namespace FrameStudio.Editor
                         var travel=clip.averageSpeed; travel.y=0;
                         clips.Add(new JObject { ["id"]=id,["name"]=name,["clip_name"]=clip.name,
                             ["asset_path"]=path,["length"]=clip.length,["human_motion"]=clip.isHumanMotion,["source"]="mixamo",
-                            ["average_speed"]=Math.Round(travel.magnitude,4),["looping"]=clip.isLooping });
+                            ["average_speed"]=Math.Round(travel.magnitude,4),["looping"]=clip.isLooping,
+                            ["stride_speed"]=Math.Round(Stride(path,clip),4) });
                     }
                 }
             string inbox=Path.Combine(Directory.GetParent(Application.dataPath).FullName,"FrameStudioJobs");

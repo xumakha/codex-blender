@@ -201,6 +201,9 @@ def _volume(box):
     return max(0.0, (box[1][0]-box[0][0])*(box[1][1]-box[0][1])*(box[1][2]-box[0][2]))
 
 
+SET_SIZE = 1.2  # m: narrowest footprint side of a room, stage or yard that encloses subjects
+
+
 def _inside(point, box, pad=0):
     return all(box[0][i]-pad <= point[i] <= box[1][i]+pad for i in range(3))
 
@@ -239,7 +242,12 @@ class Director:
         if len(names) < 2:
             return list(names)
         boxes = {n: self.box_at(n, 0) for n in names}
-        kept = [n for n in names if not any(o != n and _inside(center(boxes[o]), boxes[n]) for o in names)]
+        def encloses(outer, inner):
+            # A set is walk-in sized and holds the subject's centre. A character whose reach box
+            # overlaps the cup it grabs is not a set (it was dropped and became an occluder).
+            a, b = boxes[outer], boxes[inner]
+            return min(a[1][i]-a[0][i] for i in (0, 1)) >= SET_SIZE and _inside(center(b), a)
+        kept = [n for n in names if not any(o != n and encloses(n, o) for o in names)]
         return kept or list(names)
 
     def subject_box(self, names, start, end, focus):
@@ -271,7 +279,7 @@ class Director:
             return self._over_shoulder(framing, start, end, lens, fill)
         warnings = []
         best = None
-        for turn in (0, 20, -20, 40, -40):
+        for turn in (0, 20, -20, 40, -40, 60, -60, 90, -90):
             direction = _direction(AZIMUTH[side] + turn, elevation, yaw)
             keys = self._keys(framing, direction, lens, fill, focus, move, start, end, ortho)
             candidates = [(keys, self._check(framing, keys), turn, False)]
@@ -357,7 +365,9 @@ class Director:
         """(name, world box) pairs that can block the view; enclosing sets contribute their parts."""
         framed = self.framed(framing.subjects)
         subjects = set(framed)
-        centers = [center(self.box_at(s, time)) for s in framed]
+        boxes = [self.box_at(s, time) for s in framed]
+        centers = [center(b) for b in boxes]
+        feet = min(b[0][2] for b in boxes)
         found = []
         for name, p in self.placements.items():
             if name in subjects or not p.visible:
@@ -374,7 +384,8 @@ class Director:
                 if not local or _volume(local) >= .5*_volume(whole):
                     continue
                 part = self._node_box(name, local, time)
-                if any(_inside(c, part) for c in centers):
+                # Ground under the subjects' feet supports them; the camera stays above the floor.
+                if any(_inside(c, part) for c in centers) or part[1][2] <= feet + .05:
                     continue
                 found.append((f'{name}.{node}', part, True))
         return found
@@ -412,13 +423,17 @@ class Director:
                 result.append(k)
                 continue
             new_distance = distance*(1-past) - .2
-            if new_distance < .6:
-                return None
             ratio = new_distance/distance
+            # Past half the way in, the lens falls under half and the shot turns into a distorted
+            # close-up of whatever is nearest; turning to a clear side is better.
+            if new_distance < .6 or ratio < .5 or k.lens*ratio < 18:
+                return None
             new_eye = [t + (e-t)*ratio for e, t in zip(eye, target)]
+            if new_eye[2] < self.floor + .2:
+                return None  # a pulled-in eye below the floor would be clamped back behind the occluder
             changed = True
             result.append(k.model_copy(update={'location': tuple(round(v, 4) for v in new_eye),
-                                               'lens': max(12.0, round(k.lens*ratio, 3))}))
+                                               'lens': round(k.lens*ratio, 3)}))
         return result if changed else None
 
     def _check(self, framing, keys):

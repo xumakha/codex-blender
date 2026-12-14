@@ -203,6 +203,32 @@ class CameraTests(unittest.TestCase):
         alone, _ = self.director(room, girl).solve(Framing(shot='wide', subjects=['girl']))
         self.assertEqual(camera.location, alone.location)
 
+    def test_character_holding_reach_around_a_cup_still_drives_framing(self):
+        # Unity smoke: the girl's box contained the cup she reaches for; she was dropped from
+        # the framing and treated as an occluder, so the camera pushed into her head.
+        girl, cup = placement('girl'), placement('cup', location=(-.15, -.15, .6))
+        director = self.director(girl, cup)
+        self.assertEqual(director.framed(['girl', 'cup']), ['girl', 'cup'])
+        camera, warnings = director.solve(Framing(shot='medium', subjects=['girl', 'cup'], side='left'))
+        self.assertGreater(math.dist(camera.location, (0, 0, .9)), 1.0, warnings)
+
+    def test_ground_of_an_enclosing_set_never_occludes_or_traps_the_camera(self):
+        # Offline benchmark: a 0.2 m village ground counted as an occluder; pull-in then put the
+        # eye inside it at floor level.
+        village = box_asset((-8, -8, -.2), (8, 8, 4), name='village')
+        village['spatial']['ground'] = {'pivot': [0, 0, -.1], 'bounds': [[-8, -8, -.2], [8, 8, 0]],
+                                        'support_surfaces': []}
+        village['spatial']['stall'] = {'pivot': [0, 0, 0], 'bounds': [[-1, 1.5, 0], [1, 2, 2.5]],
+                                       'support_surfaces': []}
+        director = Director([placement('village'), placement('girl')], {**CATALOG, 'village': village},
+                            720, 1280, 4)
+        names = [name for name, _, _ in director._occluders(Framing(shot='low_angle', subjects=['girl']), 0)]
+        self.assertIn('village.stall', names)
+        self.assertNotIn('village.ground', names)
+        camera, warnings = director.solve(Framing(shot='low_angle', subjects=['girl']))
+        self.assertGreaterEqual(camera.location[2], director.floor + .2 - 1e-6)
+        self.assertFalse([w for w in warnings if 'inside' in w], warnings)
+
     def test_over_the_shoulder_needs_two_subjects(self):
         with self.assertRaisesRegex(ValueError, 'over_the_shoulder'):
             self.director(placement('girl')).solve(Framing(shot='over_the_shoulder', subjects=['girl']))

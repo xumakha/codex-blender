@@ -105,6 +105,58 @@ namespace FrameStudio
                 rest[bone] = Tuple.Create(bone.localPosition, bone.localRotation, bone.localScale);
         }
 
+        /// World ground speed (m/s) of a locomotion clip on this rig, with root motion held in place:
+        /// the lower (stance) foot moves backward at walking speed. Median over one cycle; 0 if idle
+        /// or not measurable. Bones are restored afterwards.
+        public static float StanceSpeed(Animator animator, AnimationClip clip)
+        {
+            if (!animator || !clip || !animator.isHuman || clip.length <= 0) return 0;
+            var left = animator.GetBoneTransform(HumanBodyBones.LeftFoot);
+            var right = animator.GetBoneTransform(HumanBodyBones.RightFoot);
+            if (!left || !right) return 0;
+            var bones = animator.GetComponentsInChildren<Transform>(true);
+            var saved = bones.Select(b => Tuple.Create(b.localPosition, b.localRotation, b.localScale)).ToArray();
+            bool rootMotion = animator.applyRootMotion;
+            var graph = PlayableGraph.Create("Frame Studio stride");
+            try
+            {
+                animator.applyRootMotion = false;
+                graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+                var playable = AnimationClipPlayable.Create(graph, clip);
+                playable.SetApplyFootIK(false);
+                var output = AnimationPlayableOutput.Create(graph, "Stride", animator);
+                output.SetSourcePlayable(playable); graph.Play();
+                var root = animator.transform;
+                int samples = Mathf.Clamp(Mathf.RoundToInt(clip.length * 60), 12, 360);
+                float step = clip.length / samples;
+                var speeds = new List<float>();
+                Vector3 lastLeft = default, lastRight = default;
+                for (int i = 0; i <= samples; i++)
+                {
+                    playable.SetTime(i * step); graph.Evaluate(0);
+                    Vector3 l = left.position - root.position, r = right.position - root.position;
+                    if (i > 0)
+                    {
+                        var moved = l.y <= r.y ? l - lastLeft : r - lastRight; moved.y = 0;
+                        speeds.Add(moved.magnitude / step);
+                    }
+                    lastLeft = l; lastRight = r;
+                }
+                speeds.Sort();
+                return speeds.Count == 0 ? 0 : speeds[speeds.Count / 2];
+            }
+            finally
+            {
+                graph.Destroy();
+                animator.applyRootMotion = rootMotion;
+                for (int i = 0; i < bones.Length; i++)
+                {
+                    bones[i].localPosition = saved[i].Item1; bones[i].localRotation = saved[i].Item2;
+                    bones[i].localScale = saved[i].Item3;
+                }
+            }
+        }
+
         public void Add(AnimationClip clip, float start, float end, float offset, float speed, bool loop,
                         bool groundFeet=true, Transform prop=null, Transform hand=null,
                         Vector3 handle=default, Vector3 palm=default, float blendIn=-1, float travelSpeed=0)
@@ -114,8 +166,14 @@ namespace FrameStudio
             if (travelSpeed > 0)
             {
                 // Retime a locomotion cycle so its stride covers the planned placement path: feet stay planted.
-                var root = clip.averageSpeed; root.y = 0;
-                float stride = root.magnitude * (animator ? animator.humanScale : 1);
+                // Mixamo "in place" cycles carry no root travel, so measure the stance foot on this rig.
+                // Idle shuffles measure ~0.25 humanScale/s; only a real stride may set the pace.
+                float stride = StanceSpeed(animator, clip);
+                if (stride < .4f * (animator ? animator.humanScale : 1))
+                {
+                    var root = clip.averageSpeed; root.y = 0;
+                    stride = root.magnitude * (animator ? animator.humanScale : 1);
+                }
                 if (stride > .05f) speed = Mathf.Clamp(travelSpeed / stride, .4f, 2.5f);
             }
             if (entries.Any(e => Mathf.Max(e.start, start) < Mathf.Min(e.end, end)))

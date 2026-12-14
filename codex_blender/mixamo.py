@@ -56,8 +56,8 @@ def planning_context(assemblies):
         if len(excluded) == len(exclusions):
             continue
         clip = {k: item[k] for k in ('id', 'name', 'length')}
-        if item.get('average_speed', 0) >= .05:
-            clip['locomotion'] = True  # root travels: pair with match_travel on a moving placement
+        if travels(item):
+            clip['locomotion'] = True  # feet travel: pair with match_travel on a moving placement
         if excluded:
             clip['excluded_rigs'] = excluded
         clips.append(clip)
@@ -131,6 +131,20 @@ def _store_fbx(stream,filename,name):
     return identity
 
 
+STRIDE = .4
+
+
+def travels(clip):
+    """True/False when Unity measured root or stance-foot travel; None for an unmeasured clip.
+
+    Mixamo "in place" cycles have no root speed, so the stance-foot stride decides.
+    """
+    # Idle shuffles measure up to ~0.25 humanScale/s of stance motion; walks measure ~1.
+    if (clip.get('average_speed') or 0) >= .05 or (clip.get('stride_speed') or 0) >= STRIDE:
+        return True
+    return False if clip.get('stride_speed') is not None else None
+
+
 def validate_uses(uses,objects,duration,*,known=None):
     known={item['id']:item for item in (catalog()['clips'] if known is None else known)}
     lookup={item['name']:item for item in objects}
@@ -142,7 +156,7 @@ def validate_uses(uses,objects,duration,*,known=None):
         owner=lookup.get(value['object']);clip=known.get(value['clip'])
         if not owner or owner.get('kind')!='model':raise ValueError('Clip phải gắn vào model hiện có')
         if not clip or not clip.get('human_motion'):raise ValueError('Chỉ chọn clip Humanoid đã được Unity kiểm tra')
-        if value.get('match_travel') and clip.get('average_speed') is not None and clip['average_speed']<.05:
+        if value.get('match_travel') and travels(clip) is False:
             raise ValueError('match_travel chỉ dùng cho clip di chuyển (walk/run); clip này đứng yên tại chỗ')
         if value['end']>duration or value['end']<=value['start']:raise ValueError('Clip phải nằm trong thời lượng cảnh')
         for start,end in ranges.setdefault(value['object'],[]):

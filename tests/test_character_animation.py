@@ -31,8 +31,14 @@ class ClipOptionTests(unittest.TestCase):
         objects = [{'name': 'hero', 'kind': 'model', 'assembly_metadata': {}}]
         use = AnimationClipUse(object='hero', clip='a'*24, end=2, match_travel=True)
         mixamo.validate_uses([use], objects, 3, known=[{'id': 'a'*24, 'human_motion': True, 'average_speed': 1.2}])
+        # A Mixamo "in place" walk has no root speed but its stance foot travels.
+        in_place = {'id': 'a'*24, 'human_motion': True, 'average_speed': .0097, 'stride_speed': 1.1}
+        mixamo.validate_uses([use], objects, 3, known=[in_place])
+        self.assertIs(mixamo.travels(in_place), True)
+        self.assertIsNone(mixamo.travels({'average_speed': 0}))  # unmeasured: Unity falls back safely
         with self.assertRaisesRegex(ValueError, 'match_travel'):
-            mixamo.validate_uses([use], objects, 3, known=[{'id': 'a'*24, 'human_motion': True, 'average_speed': 0}])
+            mixamo.validate_uses([use], objects, 3, known=[{'id': 'a'*24, 'human_motion': True,
+                                                            'average_speed': 0, 'stride_speed': .23}])
 
 
 class ReachTests(unittest.TestCase):
