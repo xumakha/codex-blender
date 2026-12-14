@@ -198,6 +198,41 @@ def _catalog_completion(old, fixed, models):
     return ''
 
 
+def _is_delta(old, fixed):
+    """True when a fix to a working assembly lists only its new/changed components.
+
+    PATCH asks for deltas, so a semantic fix (e.g. adding pupils to a complete character)
+    may return two eye objects parented to the old root. Read as a replacement it silently
+    deletes the body. A delta either parents to an old component it does not restate, or
+    reuses old names while restating at most half of the old model geometry.
+    """
+    old_names = {obj['name'] for obj in old.get('objects', [])}
+    names = {obj['name'] for obj in fixed.get('objects', [])}
+    if not old_names or not names:
+        return False
+    if any(obj.get('parent') in old_names - names for obj in fixed['objects']):
+        return True
+    def models(objects):
+        return sum(obj.get('kind') == 'model' for obj in objects)
+    return bool(names & old_names) and models(fixed['objects']) * 2 <= models(old['objects'])
+
+
+def _merge_delta(old, fixed):
+    """Keep the omitted working components, bones and links; the fix wins per name."""
+    for key in ('objects', 'rigs'):
+        names = {item['name'] for item in fixed.get(key, [])}
+        fixed.setdefault(key, []).extend(deepcopy(item) for item in old.get(key, [])
+                                         if item['name'] not in names)
+    old_rigs = {rig['name']: rig for rig in old.get('rigs', [])}
+    for rig in fixed['rigs']:
+        previous = old_rigs.get(rig['name'])
+        if previous and previous['root'] == rig['root']:
+            names = {bone['name'] for bone in rig['bones']}
+            rig['bones'].extend(deepcopy(bone) for bone in previous['bones'] if bone['name'] not in names)
+    links = fixed.setdefault('required_links', [])
+    links.extend(deepcopy(link) for link in old.get('required_links', []) if link not in links)
+
+
 def _preserve_assembly(old, fixed, models, root, *, semantic_issue=False, geometry_repairs=()):
     """A data/count repair cannot discard an independently valid assembly or rig."""
     if not isinstance(old, dict):
@@ -543,6 +578,9 @@ class InventorySession:
                                                     if bone['name'] not in names)
                         row['required_links'].extend(deepcopy(link) for link in old.get('required_links', [])
                                                      if link not in row['required_links'])
+                    elif (isinstance(old, dict) and old.get('objects') and not self._error(old)
+                            and not reused_recipe and _is_delta(old, row)):
+                        _merge_delta(old, row)
                     error = self._error(row)
                     if error:
                         raise ValueError(error)

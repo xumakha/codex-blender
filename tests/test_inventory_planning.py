@@ -197,6 +197,32 @@ class InventoryPlanningTests(unittest.TestCase):
         self.assertEqual(tuple(by_id['left'].objects[0].location), (3, 0, 1))
         self.assertEqual(len(planner.calls), 1)
 
+    def test_semantic_fix_of_complete_character_is_merged_as_a_delta(self):
+        # Benchmark regression: "add pupils" returned only the eyes and replaced the whole girl.
+        girl = {'id': 'girl', 'label': 'Girl', 'source': 'telescope', 'role': 'character',
+                'reason': 'Reuse a complete character.', 'objects': [
+                    {'name': 'inventor', 'kind': 'empty', 'location': [0, 0, 0]}] + [
+                    {'name': part, 'kind': 'model', 'asset': 'core-cube.glb', 'parent': 'inventor',
+                     'location': [0, 0, z]} for part, z in (('legs', .3), ('torso', .8), ('arms', .9), ('head', 1.3))]}
+        eyes = [{'name': 'eye_' + side, 'kind': 'model', 'asset': 'gear.glb', 'parent': 'inventor',
+                 'location': [x, -.2, 1.35], 'scale': [.03, .01, .03]} for side, x in (('L', .08), ('R', -.08))]
+
+        def respond(stage, model, task):
+            if stage == 'assets':
+                return {'requirements': [self.good, girl], 'constraints': []}
+            if stage == 'assets-audit':
+                return {'additions': [], 'issues': [{'id': 'girl', 'reason': 'Pupils must look at the cup.'}],
+                        'constraints': []}
+            target = task['invalid_requirements'][0]
+            # The planner restates the root empty, so the eyes alone pass validation.
+            fixed = {**girl, 'objects': [copy.deepcopy(girl['objects'][0])] + copy.deepcopy(eyes)}
+            return {'fixes': [{'token': target['token'], 'requirement': fixed, 'constraint': ''}]}
+
+        result = self.prepare(FakePlanner(respond))
+        girl_row = next(row for row in result.requirements if row.id == 'girl')
+        self.assertEqual({obj.name for obj in girl_row.objects},
+                         {'inventor', 'legs', 'torso', 'arms', 'head', 'eye_L', 'eye_R'})
+
     def test_legacy_saved_preparation_salvages_good_rows_when_one_row_is_broken(self):
         invalid = self.requirement('left', 'left block')
         invalid['objects'][0]['asset'] = 'no-longer-present.glb'
