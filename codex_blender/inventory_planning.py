@@ -206,6 +206,8 @@ def _is_delta(old, fixed):
     deletes the body. A delta either parents to an old component it does not restate, or
     reuses old names while restating at most half of the old model geometry.
     """
+    if not (_well_formed(old) and _well_formed(fixed)):
+        return False
     old_names = {obj['name'] for obj in old.get('objects', [])}
     names = {obj['name'] for obj in fixed.get('objects', [])}
     if not old_names or not names:
@@ -217,8 +219,15 @@ def _is_delta(old, fixed):
     return bool(names & old_names) and models(fixed['objects']) * 2 <= models(old['objects'])
 
 
+def _well_formed(row):
+    return all(isinstance(item, dict) and isinstance(item.get('name'), str)
+               for key in ('objects', 'rigs') for item in (row.get(key) or []))
+
+
 def _hangs_on(old, fixed):
     """A fix whose objects are parented to old components it does not restate is a delta."""
+    if not (_well_formed(old) and _well_formed(fixed)):
+        return False  # a malformed saved row is never a base to merge into
     old_names = {obj['name'] for obj in old.get('objects', [])}
     names = {obj['name'] for obj in fixed.get('objects', [])}
     return any(obj.get('parent') in old_names - names for obj in fixed.get('objects', []))
