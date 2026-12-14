@@ -23,3 +23,14 @@
 @media(max-width:700px){.sidebar-scroll>.nav-label{display:none}}
 
 .codex-account-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}#codex-account-card .helper{overflow-wrap:anywhere}#codex-account-card .login-error{color:#f0a18e}
+#codex-usage{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:16px 24px;margin:16px 0 20px}
+.codex-meter{--fill:var(--lime);display:grid;gap:8px;font-size:14px;align-content:start}
+.codex-meter[data-level=high]{--fill:#ffca77}.codex-meter[data-level=full]{--fill:#ff998b}
+.codex-meter>div{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.codex-meter span{font-variant-numeric:tabular-nums;color:var(--fill)}
+.codex-meter small{color:var(--muted);font-size:13px}
+.codex-meter progress{display:block;appearance:none;width:100%;height:9px;border:0;border-radius:8px;overflow:hidden;background:#393f44;accent-color:var(--fill)}
+.codex-meter progress::-webkit-progress-bar{background:#393f44}
+.codex-meter progress::-webkit-progress-value{background:var(--fill);border-radius:8px}
+.codex-meter progress::-moz-progress-bar{background:var(--fill);border-radius:8px}
+#codex-usage-status{grid-column:1/-1;margin:0}#codex-usage-status:empty{display:none}

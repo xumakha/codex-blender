@@ -200,6 +200,36 @@ class LoginProcessCleanupTests(unittest.TestCase):
 
 
 class CodexAccountAPITests(unittest.TestCase):
+    def test_usage_filters_account_data_and_selects_windows_by_duration(self):
+        from codex_blender.codex_usage import usage_windows
+        data = {'accountId':'private', 'rateLimitsByLimitId':{'codex':{
+            'primary':{'usedPercent':0,'windowDurationMins':10080,'resetsAt':1800000000},
+            'secondary':{'usedPercent':100,'windowDurationMins':300,'extra':'private'}}}}
+        self.assertEqual(usage_windows(data), {
+            'weekly':{'used_percent':0,'resets_at':1800000000},
+            'five_hour':{'used_percent':100,'resets_at':None}})
+        empty = {'weekly':None, 'five_hour':None}
+        for window in (None, {'usedPercent':5,'windowDurationMins':60},
+                       {'usedPercent':-1,'windowDurationMins':300}):
+            self.assertEqual(usage_windows({'rateLimits':{'primary':window}}),empty)
+        self.assertEqual(usage_windows({'rateLimits':{'limitId':'other',
+            'primary':{'usedPercent':5,'windowDurationMins':300}}}),empty)
+
+    def test_usage_endpoint_ignores_inactive_sessions_and_handles_unavailable_cli(self):
+        client = TestClient(app, headers={'X-Studio-Request':'1'})
+        self.addCleanup(client.close)
+        account = {'method':'api_key','login':{'state':'idle'}}
+        with patch.object(codex_auth.auth,'status',return_value=account), \
+             patch('codex_blender.codex_usage.read_usage',side_effect=OSError('private')) as read:
+            self.assertEqual(client.post('/api/codex/usage').json(), {'weekly':None,'five_hour':None})
+            account.update(method='chatgpt',login={'state':'waiting'})
+            client.post('/api/codex/usage')
+            read.assert_not_called()
+            account['login']['state']='completed'
+            self.assertEqual(client.post('/api/codex/usage').json(), {'weekly':None,'five_hour':None})
+            self.assertEqual(client.post('/api/codex/usage',headers={'X-Studio-Request':''}).status_code,403)
+            read.assert_called_once()
+
     def test_endpoints_and_existing_same_origin_guards(self):
         # Do not run app lifespan: it restores the user's persisted video jobs.
         client = TestClient(app, headers={'X-Studio-Request':'1'})

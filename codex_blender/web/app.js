@@ -337,7 +337,7 @@ async function boot(){
   await preferences.load();
   showElevenlabsStatus(await api('/api/credentials/elevenlabs'));
   const data=await api('/api/bootstrap');Object.assign(S,{assets:data.assets,projects:data.projects,settings:data.settings,voices:data.voices,capabilities:data.capabilities||[]});
-  codexAccount.enable(S.capabilities.includes('codex_account'));
+  codexAccount.enable(S.capabilities.includes('codex_account'),S.capabilities.includes('codex_usage'));
   optionalIntegrations.enable(S.capabilities.includes('optional_integrations'));
   $('shutdown-server').disabled=!S.capabilities.includes('shutdown_server');
   $('shutdown-server').title=S.capabilities.includes('shutdown_server')?'Tắt Studio và các tác vụ đang chạy':'Cần khởi động lại server một lần để bật nút Tắt server';

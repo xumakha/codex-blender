@@ -90,7 +90,7 @@ def bootstrap(request):
         command, error = None, str(exc)
     return JSONResponse({"application": "frame-studio", "server_revision": SERVER_REVISION, "settings": library.settings(), "assets": library.catalog(), "projects": studio.projects(),
                          "voices": voice_options(), "blender_ready": bool(command), "blender_error": error,
-                         "codex_available": codex_available, "capabilities": ["delete_project", "delete_project_frames", "shutdown_server", "named_video_downloads", "codex_account", "optional_integrations"]})
+                         "codex_available": codex_available, "capabilities": ["delete_project", "delete_project_frames", "shutdown_server", "named_video_downloads", "codex_account", "codex_usage", "optional_integrations"]})
 
 
 async def shutdown_server(request):
@@ -164,6 +164,18 @@ async def elevenlabs_credentials(request):
     if request.method == 'DELETE':
         return JSONResponse(credentials.delete_elevenlabs())
     return JSONResponse(credentials.status())
+
+
+def codex_usage(request):
+    from .codex_auth import auth, ACTIVE
+    from .codex_usage import read_usage, usage_windows
+    account = auth.status()
+    if account['method'] == 'chatgpt' and account['login']['state'] not in ACTIVE:
+        try:
+            return JSONResponse(read_usage())
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return JSONResponse(usage_windows(None))
 
 
 def codex_account(request):
@@ -484,6 +496,7 @@ routes=[Route('/api/health',health),Route("/api/preferences",user_preferences,me
     Route("/api/voice-preview",voice_preview,methods=["POST"]),Route("/api/uploads",uploads,methods=["POST"]),
     Route("/api/credentials/elevenlabs",elevenlabs_credentials,methods=["GET","POST","DELETE"]),
     Route('/api/codex/account',codex_account,methods=['GET','POST','DELETE']),
+    Route('/api/codex/usage',codex_usage,methods=['POST']),
     Route('/api/gemini',gemini_settings,methods=['GET','POST','DELETE']),
     Route('/api/gemini/check',check_gemini,methods=['POST']),
     Route('/api/animations/mixamo',animation_library,methods=['GET','POST']),

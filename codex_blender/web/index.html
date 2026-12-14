@@ -145,6 +145,19 @@
 </div><div class="settings-card" id="codex-account-card">
   <h2>Tài khoản Codex</h2>
   <p id="codex-account-status" class="helper" role="status" aria-live="polite">Đang kiểm tra phiên đăng nhập…</p>
+  <section id="codex-usage" aria-label="Hạn mức Codex đã dùng" hidden>
+    <div class="codex-meter" id="codex-five-hour">
+      <div><strong>5 giờ</strong><span></span></div>
+      <progress aria-label="Hạn mức 5 giờ đã dùng" max="100" hidden></progress>
+      <small></small>
+    </div>
+    <div class="codex-meter" id="codex-weekly">
+      <div><strong>Hằng tuần</strong><span></span></div>
+      <progress aria-label="Hạn mức tuần đã dùng" max="100" hidden></progress>
+      <small></small>
+    </div>
+    <div id="codex-usage-status" class="helper" role="status"></div>
+  </section>
   <div class="codex-account-actions">
     <button id="codex-switch-account" class="button primary">Đổi tài khoản Codex</button>
     <button id="codex-refresh-account" class="button secondary">Kiểm tra lại</button>

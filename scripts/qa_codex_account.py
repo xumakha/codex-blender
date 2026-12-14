@@ -44,6 +44,11 @@ def main():
                     account.update(authenticated=False, email=None,
                                    login={'state':'cancelled','url':None,'error':None})
                 route.fulfill(status=202 if request.method=='POST' else 200, json=account)
+            elif path == '/api/codex/usage':
+                assert request.method=='POST' and request.headers['x-studio-request']=='1'
+                route.fulfill(json={'five_hour':{'used_percent':34 if account['email']=='old@example.test' else 87,
+                                                'resets_at':1797238050},
+                                    'weekly':{'used_percent':5,'resets_at':1797824850}})
             elif path == '/api/preferences':
                 if request.method == 'POST':
                     for section,value in request.post_data_json.items():
@@ -54,7 +59,7 @@ def main():
             elif path == '/api/bootstrap':
                 route.fulfill(json={'assets':[], 'projects':[{'id':project['id'],'title':draft['title']}],
                     'settings':{'assets_directory':'QA'}, 'voices':[], 'blender_ready':True,'codex_available':True,
-                    'capabilities':(['codex_account'] if supports_account else [])+['delete_project','shutdown_server']})
+                    'capabilities':(['codex_account','codex_usage'] if supports_account else [])+['delete_project','shutdown_server']})
             elif path == '/api/library':
                 route.fulfill(json={'assets':[],'settings':{'assets_directory':'QA'}})
             elif path == '/api/projects':
@@ -77,10 +82,14 @@ def main():
         page.goto('http://127.0.0.1:8769/#settings', wait_until='networkidle')
         status = page.locator('#codex-account-status')
         assert 'old@example.test' in status.inner_text()
+        assert page.locator('#codex-five-hour progress').get_attribute('value')=='34'
+        assert page.locator('#codex-weekly progress').get_attribute('value')=='5'
+        assert 'Đặt lại' in page.locator('#codex-weekly small').inner_text()
         switch = page.locator('#codex-switch-account')
         switch.click()
         link = page.locator('#codex-login-link')
         link.wait_for(state='visible')
+        assert page.locator('#codex-usage').is_hidden()
         assert switch.is_disabled()
         assert link.get_attribute('href').startswith('https://auth.openai.com/oauth/authorize?')
         assert link.get_attribute('rel') == 'noopener noreferrer'
@@ -96,11 +105,13 @@ def main():
         link.wait_for(state='visible')
         account.update(email='new@example.test', authenticated=True, login={'state':'completed','url':None,'error':None})
         page.wait_for_function("document.querySelector('#codex-account-status').textContent.includes('new@example.test')")
+        page.wait_for_function("document.querySelector('#codex-five-hour progress').value===87")
         assert link.is_hidden()
         assert page.locator('#codex-cancel-login').is_hidden()
         assert not switch.is_disabled()
         page.locator('#codex-account-card').scroll_into_view_if_needed()
         page.screenshot(path=str(output/'desktop.png'), full_page=True)
+        page.locator('#codex-account-card').screenshot(path=str(output/'usage.png'))
         # Failed and timed-out attempts remain recoverable.
         switch.click()
         link.wait_for(state='visible')
