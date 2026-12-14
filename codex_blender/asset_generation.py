@@ -5,7 +5,8 @@ import re
 import unicodedata
 from pathlib import Path
 import struct
-from pydantic import Field
+from pydantic import Field, model_validator
+from .architecture import Structure, expand_structures
 from .models import Model,ShotDesign,validate_objects,validate_rigs
 from .config import asset_path
 
@@ -18,6 +19,14 @@ class GeneratedAssembly(ShotDesign):
     reference_assets: list[str] = Field(default_factory=list,max_length=200)
     description: str = Field(min_length=1,max_length=3000)
     component_repairs: list[ComponentRepair] = Field(default_factory=list, max_length=40)
+    # Optional parametric buildings/stairs/bridges/walls; expanded into exact mesh objects on validation.
+    structures: list[Structure] | None = Field(default=None, max_length=12)
+    OMIT_IF_NONE = ('structures',)
+
+    @model_validator(mode='before')
+    @classmethod
+    def expand_architecture(cls, data):
+        return expand_structures(data)
 
 
 def compact_generation_task(task, *, retry=False):
@@ -86,6 +95,10 @@ unaffected components byte-for-byte unchanged. A semantic repair still requires 
 Custom kind=mesh supports explicit vertices/faces, bounded math program, or mesh.revolve={profile:
 [[radius,z],...],segments:32,angle:360}. A closed radial/Z profile can describe walls, bottom and
 open interior without booleans; angle below 360 caps a cutaway. Do not combine mesh routes.
+For buildings, houses, rooms, walls with doors/windows, stairs or bridges use structures=[{kind:building|
+stairs|bridge|wall, name, location, yaw, dimensions, openings:[{wall,kind,offset,width,height,sill,floor}],
+roof, palette}] instead of hand-placing slabs: the app emits exact parts with real openings, a hinged door,
+gable/hip/flat roofs and stair steps, named in construction order for staged reveals. Otherwise null.
 Build ONLY the named requirement and its necessary internal parts. Do not build adjacent props, tables,
 pedestals, floors, backgrounds or other characters mentioned elsewhere: those have separate requirements.
 Repeated shapes are INSTANCES of one prototype. Reuse the same reference model path with recolor,

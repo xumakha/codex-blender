@@ -407,7 +407,18 @@ namespace FrameStudio.Editor
                 }
                 player.Add(clip,(float)use["start"],(float)use["end"],(float?)use["offset"]??0,
                     (float?)use["speed"]??1,(bool?)use["loop"]??true,(bool?)use["ground_feet"]??true,
-                    prop,hand,handle,palm);
+                    prop,hand,handle,palm,(float?)use["blend_in"]??-1,(float?)use["travel_speed"]??0);
+            }
+            foreach (JObject reach in (JArray)shot["reaches"] ?? new JArray())
+            {
+                string owner=(string)reach["object"], targetName=(string)reach["target"], node=(string)reach["node"];
+                if (!clipPlayers.TryGetValue(owner,out var player) || !objects.TryGetValue(targetName,out var target))
+                    throw new InvalidOperationException("Reach needs an actor playing a Humanoid clip and a scene target");
+                // The point is target-local like grip handles; a named node carries it when the node moves.
+                var world=target.TransformPoint(FrameStudioTimeline.Position(FrameStudioTimeline.Vector(reach["point"],Vector3.zero)));
+                var carrier=string.IsNullOrEmpty(node) ? target : Find(importedRoots[targetName],node);
+                player.AddReach((string)reach["hand"],carrier,carrier.InverseTransformPoint(world),(float)reach["start"],
+                    (float)reach["contact"],(float)reach["release"],(float)reach["end"],(float?)reach["lean"]??.04f);
             }
             var cameraObject = new GameObject("Frame Studio Camera"); cameraObject.transform.SetParent(root.transform, false);
             var camera = cameraObject.AddComponent<Camera>();

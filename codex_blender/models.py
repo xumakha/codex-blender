@@ -318,6 +318,34 @@ class AnimationClipUse(Model):
     grip: ClipGrip | None = None
     rig: str | None = None
     humanoid_bones: dict[str,str] = Field(default_factory=dict,max_length=60)
+    # Optional: crossfade seconds from the clip ending at this start (default 0.15 s).
+    blend_in: Number | None = Field(default=None, ge=0, le=1.5)
+    # Optional: retime a locomotion cycle so planted feet match the placement's travel speed.
+    match_travel: bool | None = None
+    OMIT_IF_NONE = ('blend_in', 'match_travel')
+
+
+class ReachUse(Model):
+    """Two-bone arm IK toward a target point, layered over the actor's playing clip."""
+    object: str = Field(min_length=1, max_length=100)
+    hand: Literal['LeftHand', 'RightHand']
+    target: str = Field(min_length=1, max_length=100)
+    node: str | None = Field(default=None, max_length=100)
+    # Target-local Z-up point in meters (before scaling), e.g. a cup handle or a button face.
+    point: Vec3 = (0, 0, 0)
+    start: Number = Field(ge=0, le=MAX_DURATION)
+    contact: Number = Field(ge=0, le=MAX_DURATION)
+    release: Number = Field(ge=0, le=MAX_DURATION)
+    end: Number = Field(ge=0, le=MAX_DURATION)
+    # Hips shift toward the target at full reach (weight transfer), meters.
+    lean: Number = Field(default=.04, ge=0, le=.2)
+    OMIT_IF_NONE = ('node',)
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if not self.start < self.contact <= self.release < self.end:
+            raise ValueError('reach needs start < contact <= release < end')
+        return self
 
 
 class ShotDesign(Model):
@@ -344,6 +372,8 @@ class ShotDesign(Model):
 
 class Shot(ShotBrief, ShotDesign):
     animation_clips: list[AnimationClipUse] = Field(default_factory=list,max_length=60)
+    reaches: list[ReachUse] | None = Field(default=None, max_length=12)
+    OMIT_IF_NONE = ('direction', 'reaches')
     # Explicit logical identity survives shared GLB paths and asset replacements.
     prepared_placements: dict[str, str] = Field(default_factory=dict)
 

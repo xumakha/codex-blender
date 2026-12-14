@@ -4,7 +4,7 @@ import json
 from pydantic import Field
 
 from .models import (Model, Vec3, Color, Keyframe, Camera, AreaLight, NodeTrack,
-                     ActionBinding, Object, Shot, SceneSpec, AnimationClipUse)
+                     ActionBinding, Object, Shot, SceneSpec, AnimationClipUse, ReachUse)
 from .jobs import write_json
 from .spatial_relations import SpatialRelation, resolve_relations, check_layout
 from .cinematography import Framing, Director, action_side
@@ -48,8 +48,10 @@ class UnityLayout(Model):
     bindings: list[ActionBinding] = Field(default_factory=list, max_length=40)
     # Optional shot intent; when set, the compiler solves camera from the subjects' bounds.
     framing: Framing | None = None
+    # Optional arm IK reaches layered over playing clips (hand contact with props and controls).
+    reaches: list[ReachUse] | None = Field(default=None, max_length=12)
 
-    OMIT_IF_NONE = ('framing',)
+    OMIT_IF_NONE = ('framing', 'reaches')
 
 
 class UnityLayouts(Model):
@@ -122,6 +124,11 @@ Match walk placement speed to planted feet. Set ground_feet=true except for airb
 For continuous one-hand carrying set grip={prop:placement name, hand:LeftHand or RightHand,
 handle:prop-local Z-up handle point in meters before scaling}. Author prop rotation/scale keys.
 Otherwise set grip=null. For pickup/release use independent prop keys timed to the contact.
+For a walk/run cycle on a moving placement set match_travel=true: playback is retimed so planted feet do
+not slide. Between adjacent clips set blend_in (0.2-0.4 s for idle->walk or walk->stop; omit for 0.15 s).
+For a hand touching, pressing or reaching for something while a clip plays, add reaches=[{object, hand,
+target, node?, point: target-local Z-up meters, start, contact, release, end, lean}] (contact = touch
+moment; lean 0.03-0.06 m shifts weight toward the target). Omit reaches when there is no hand contact.
 Use node animation when no suitable clip or rig is supplied, or contact requires custom poses.
 Do not animate mapped bones with node tracks at the same time. Root motion stays in placement keys.
 No tools, scripts or code. Do not rebuild the component geometry or enumerate every part as an object.
@@ -275,6 +282,19 @@ def build_scene(layouts, plan, catalog, draft):
         names = {item.name for item in objects}
         if len(names) != len(objects):
             raise ValueError('Unity placement names must be unique within each shot')
+        for reach in layout.reaches or []:
+            if {reach.object, reach.target} - names:
+                raise ValueError(f'Shot {layout.shot_index+1}: reach object/target must be placements of this shot')
+        animation_notes = []
+        for use in layout.animation_clips:
+            item = next(o for o in objects if o.name == use.object)
+            if use.ground_feet and not use.match_travel and use.loop:
+                from .unity_backend import travel_speed
+                speed = travel_speed(item.model_dump(mode='json'), use.start, use.end)
+                if speed > .25:
+                    animation_notes.append(f'{use.object} travels {speed:.2f} m/s on a looping clip without '
+                                           'match_travel; planted feet may slide')
+        direction_warnings += [f'Shot {layout.shot_index+1}: {note}' for note in animation_notes]
         if {binding.action_index for binding in layout.bindings} != set(range(len(brief.actions))):
             raise ValueError('Unity bindings must cover all storyboard actions')
         for binding in layout.bindings:
@@ -289,7 +309,7 @@ def build_scene(layouts, plan, catalog, draft):
         shots.append(Shot(**brief.model_dump(), objects=objects, rigs=[], ground=False,
             background=layout.background, floor=layout.background, ambient=layout.ambient,
             lights=layout.lights, camera=layout.camera, node_tracks=layout.node_tracks, animation_clips=layout.animation_clips,
-            bindings=layout.bindings, element_bindings=[],
+            reaches=layout.reaches, bindings=layout.bindings, element_bindings=[],
             prepared_placements={placement.name: placement.requirement for placement in layout.placements}))
     scene = SceneSpec(renderer='unity', title=plan.title, project_name=plan.project_name,
         prompt=draft.prompt, duration=plan.duration, fps=plan.fps, width=plan.width, height=plan.height,

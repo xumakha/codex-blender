@@ -56,6 +56,8 @@ def planning_context(assemblies):
         if len(excluded) == len(exclusions):
             continue
         clip = {k: item[k] for k in ('id', 'name', 'length')}
+        if item.get('average_speed', 0) >= .05:
+            clip['locomotion'] = True  # root travels: pair with match_travel on a moving placement
         if excluded:
             clip['excluded_rigs'] = excluded
         clips.append(clip)
@@ -140,6 +142,8 @@ def validate_uses(uses,objects,duration,*,known=None):
         owner=lookup.get(value['object']);clip=known.get(value['clip'])
         if not owner or owner.get('kind')!='model':raise ValueError('Clip phải gắn vào model hiện có')
         if not clip or not clip.get('human_motion'):raise ValueError('Chỉ chọn clip Humanoid đã được Unity kiểm tra')
+        if value.get('match_travel') and clip.get('average_speed') is not None and clip['average_speed']<.05:
+            raise ValueError('match_travel chỉ dùng cho clip di chuyển (walk/run); clip này đứng yên tại chỗ')
         if value['end']>duration or value['end']<=value['start']:raise ValueError('Clip phải nằm trong thời lượng cảnh')
         for start,end in ranges.setdefault(value['object'],[]):
             if max(start,value['start'])<min(end,value['end']):raise ValueError('Không chồng hai clip trên cùng nhân vật')

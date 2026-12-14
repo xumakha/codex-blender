@@ -85,6 +85,8 @@ def compile_packet(scene, root):
             for use in clip_uses:
                 clip=available[use['clip']]
                 use['asset_path'],use['clip_name']=clip['asset_path'],clip['clip_name']
+                if use.get('match_travel'):
+                    use['travel_speed']=round(travel_speed(lookup[use['object']],use['start'],use['end']),4)
                 if any(track['object']==use['object'] and track['node'] in use.get('humanoid_bones',{}).values()
                        for track in shot.get('node_tracks',[])):
                     raise ValueError('Một xương không được điều khiển đồng thời bởi clip và node track')
@@ -104,6 +106,8 @@ def compile_packet(scene, root):
             times = [key['time'] for key in track['keyframes']]
             if len(set(times)) != len(times) or any(at > duration for at in times):
                 raise ValueError('Unity node keyframes must fit their shot with unique times')
+        if shot.get('reaches'):
+            validate_reaches(shot['reaches'], lookup, clip_uses, duration)
         extra = {'review_times': action_review_times(shot, duration)} if shot.get('direction') else {}
         result.append({**shot, **extra, 'duration': duration, 'objects': objects, 'animation_clips':clip_uses,
                        'start_frame': round(shot['start'] * value['fps']),
@@ -115,6 +119,67 @@ def compile_packet(scene, root):
 
 
 STANDARD_REVIEW_FRACTIONS = (0, .25, .5, .75, .99)
+
+
+def _location_at(item, time):
+    location = list(item.get('location') or (0, 0, 0))
+    keys = sorted((k for k in item.get('keyframes') or [] if k.get('location') is not None), key=lambda k: k['time'])
+    if not keys:
+        return location
+    if time <= keys[0]['time']:
+        return list(keys[0]['location'])
+    for a, b in zip(keys, keys[1:]):
+        if a['time'] <= time <= b['time']:
+            u = 0 if b['time'] == a['time'] else (time-a['time'])/(b['time']-a['time'])
+            return [x+(y-x)*u for x, y in zip(a['location'], b['location'])]
+    return list(keys[-1]['location'])
+
+
+def travel_speed(item, start, end, step=1/15):
+    """Average horizontal speed (m/s) of a placement over [start, end], following its location keys."""
+    if end <= start:
+        return 0.0
+    times = sorted({start, end, *(k['time'] for k in item.get('keyframes') or [] if start < k['time'] < end)})
+    dense = []
+    for a, b in zip(times, times[1:]):
+        count = max(1, int((b-a)/step))
+        dense += [a+(b-a)*i/count for i in range(count)]
+    dense.append(end)
+    path = 0.0
+    previous = _location_at(item, dense[0])
+    for time in dense[1:]:
+        current = _location_at(item, time)
+        path += ((current[0]-previous[0])**2 + (current[1]-previous[1])**2) ** .5
+        previous = current
+    return path/(end-start)
+
+
+def validate_reaches(reaches, lookup, clip_uses, duration):
+    """Reaches are layered on a playing Humanoid clip; targets must be real models (and nodes)."""
+    busy = {}
+    for reach in reaches:
+        owner, target = lookup.get(reach['object']), lookup.get(reach['target'])
+        if not owner or not target or target is owner:
+            raise ValueError('Reach cần nhân vật và mục tiêu là hai model có trong cảnh')
+        if reach['end'] > duration + 1e-6:
+            raise ValueError('Reach phải nằm trong thời lượng cảnh')
+        covered = sorted((u['start'], u['end']) for u in clip_uses if u['object'] == reach['object'])
+        cursor = reach['start']
+        for a, b in covered:
+            if a <= cursor + 1e-6 and b > cursor:
+                cursor = b
+        if cursor < reach['end'] - 1e-6:
+            raise ValueError('Reach chỉ dùng khi nhân vật đang phát clip Humanoid trong suốt khoảng đó')
+        if reach.get('node') and reach['node'] not in (target.get('assembly_metadata') or {}).get('nodes', []):
+            raise ValueError('Reach node không có trong asset mục tiêu: ' + reach['node'])
+        key = (reach['object'], reach['hand'])
+        for a, b in busy.get(key, []):
+            if max(a, reach['start']) < min(b, reach['end']):
+                raise ValueError('Một bàn tay không reach hai mục tiêu cùng lúc')
+        busy.setdefault(key, []).append((reach['start'], reach['end']))
+        if any(u['object'] == reach['object'] and (u.get('grip') or {}).get('hand') == reach['hand']
+               and max(u['start'], reach['start']) < min(u['end'], reach['end']) for u in clip_uses):
+            raise ValueError('Bàn tay đang cầm đạo cụ (grip) không thể reach cùng lúc')
 
 
 def action_review_times(shot, duration, limit=3):

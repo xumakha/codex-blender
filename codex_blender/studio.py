@@ -213,7 +213,15 @@ def strict_schema(schema):
         for k, v in schema.items():
             # Keep dictionary size constraints in local Pydantic validation.
             # Codex rejects them even inside an unused definition.
-            if k in {"default", "title", "minProperties", "maxProperties"}:
+            if k in {"default", "title", "minProperties", "maxProperties", "discriminator"}:
+                continue
+            if k == "const":
+                # Single-value Literals: structured output accepts enum, not const.
+                result["enum"] = [v]
+                continue
+            if k == "oneOf":
+                # Tagged unions stay unambiguous through their literal kind field.
+                result["anyOf"] = strict_schema(v)
                 continue
             if k in {"properties", "$defs"}:
                 result[k] = {name: strict_schema(child) for name, child in v.items()}

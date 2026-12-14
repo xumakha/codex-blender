@@ -60,8 +60,10 @@ namespace FrameStudio.Editor
                         if (clip.name.StartsWith("__preview__",StringComparison.Ordinal))continue;
                         string id;
                         using (var hash=SHA256.Create()) id=BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(path+"|"+clip.name))).Replace("-","").ToLowerInvariant().Substring(0,24);
+                        var travel=clip.averageSpeed; travel.y=0;
                         clips.Add(new JObject { ["id"]=id,["name"]=name,["clip_name"]=clip.name,
-                            ["asset_path"]=path,["length"]=clip.length,["human_motion"]=clip.isHumanMotion,["source"]="mixamo" });
+                            ["asset_path"]=path,["length"]=clip.length,["human_motion"]=clip.isHumanMotion,["source"]="mixamo",
+                            ["average_speed"]=Math.Round(travel.magnitude,4),["looping"]=clip.isLooping });
                     }
                 }
             string inbox=Path.Combine(Directory.GetParent(Application.dataPath).FullName,"FrameStudioJobs");

@@ -1,1 +1,1 @@
-{"id":"unity-humanoid-animation","version":2,"description":"Reuse imported Humanoid/Mixamo clips with explicit rig mapping and grounded motion","references":[]}
+{"id":"unity-humanoid-animation","version":3,"description":"Reuse imported Humanoid/Mixamo clips with explicit rig mapping, planted feet, crossfades and hand-reach IK","references":[]}
