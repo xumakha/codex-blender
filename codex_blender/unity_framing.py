@@ -7,7 +7,8 @@ def fit_static_orthographic(camera, samples, width, height, margin=.08):
     if camera.projection != 'orthographic' or camera.keyframes or camera.end_location:
         return None
     rects = [obj['screen_rect'] for sample in samples for obj in sample.get('objects', [])
-             if obj.get('nearest_depth',1) > 0 and len(obj.get('screen_rect',[])) == 4]
+             if (not camera.subjects or obj.get('name') in camera.subjects)
+             and obj.get('nearest_depth',1) > 0 and len(obj.get('screen_rect',[])) == 4]
     if not rects:
         return None
     lo = [min(rect[i] for rect in rects) for i in (0,1)]

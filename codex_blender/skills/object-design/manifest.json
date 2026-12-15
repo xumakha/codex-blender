@@ -1,6 +1,6 @@
 {
   "id": "object-design",
-  "version": 1,
+  "version": 3,
   "description": "Recognizable functional silhouettes, proportion and connected part graphs",
   "references": [
     "validation.md",

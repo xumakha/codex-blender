@@ -99,7 +99,7 @@ def bake(item, assets):
             spatial[name]['support_surfaces'] = support_surfaces(meshes)
     rig_geometry = {rig['name']: {bone['name']: {'head': bone['head'], 'tail': bone['tail'],
                     'objects': bone['objects'], 'attachments':bone.get('attachments',[])} for bone in rig['bones']} for rig in item['rigs']}
-    from codex_blender.unity_assets import exported_node_aliases
+    from codex_blender.unity_assets import exported_node_aliases, probe_axis, validate_export_attributes, validate_joint_axes
     authored_names = {name: obj.name for name, obj in {**authored, **armatures}.items()}
     if item.get('metadata_only'):
         sidecar = output.with_suffix('.unity.json')
@@ -150,10 +150,11 @@ def bake(item, assets):
                     continue  # Orphan rest-pose actions may also be exported.
                 # glTFast changes handedness by reflecting glTF X.
                 qs = [Quaternion((q[3], q[0], -q[1], -q[2])) for q in sample[:4]]
-                axes[rig + '/' + node['name']] = [list((qs[0].inverted() @ q).axis) for q in qs[1:]]
+                axes[rig + '/' + node['name']] = [probe_axis(qs[0].inverted() @ q) for q in qs[1:]]
         expected = {name + '/' + bone.name for name, armature in armatures.items() for bone in armature.pose.bones}
         if expected - set(axes):
             raise ValueError('Incomplete joint calibration: ' + ', '.join(sorted(expected - set(axes))))
+        validate_joint_axes(axes)
         for armature in armatures.values():
             armature.animation_data_clear()
             for bone in armature.pose.bones:
@@ -168,6 +169,7 @@ def bake(item, assets):
         bpy.ops.export_scene.gltf(filepath=str(partial), export_format='GLB',
                                   export_animations=False, export_skins=True, use_selection=True)
         document, _ = read_glb(partial)
+        validate_export_attributes(document)
         aliases = exported_node_aliases(document, authored_names)
         partial.replace(output)
     finally:

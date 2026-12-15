@@ -145,6 +145,70 @@ def travels(clip):
     return False if clip.get('stride_speed') is not None else None
 
 
+def visible_intervals(item, duration):
+    visible, start = item.get('visible', True), 0
+    for key in sorted(item.get('keyframes', []), key=lambda k: k['time']):
+        if key.get('visible') is None or key['visible'] == visible:
+            continue
+        at = min(duration, key['time'])
+        if visible and start < at:
+            yield start, at
+        visible, start = key['visible'], at
+    if visible and start < duration:
+        yield start, duration
+
+
+def idle_uses(shot, objects, duration, clips):
+    """Append only unclaimed motion. Planner entries win inclusive boundaries in Unity."""
+    from .models import AnimationClipUse
+    emotion = (shot.get('direction') or {}).get('emotion', '').strip().casefold().rstrip('.!')
+    names = ['breathingidle']
+    if emotion in {'happy', 'joyful', 'vui', 'vui vẻ', 'hạnh phúc'}:
+        names.insert(0, 'happyidle')
+    elif emotion in {'sad', 'sadness', 'buồn', 'buồn bã'}:
+        names.insert(0, 'sadidle')
+    candidates = sorted((names.index(name), c['id']) for c in clips
+                        if c.get('human_motion') is True and c.get('length', 0) > 0
+                        and c.get('asset_path') and c.get('clip_name')
+                        and (name := ''.join(c.get('name', '').casefold().split())) in names)
+    if not candidates:
+        return
+    planned = shot.get('animation_clips', [])
+    props = {u['grip']['prop'] for u in planned if u.get('grip')}
+    for item in objects:
+        owner = item['name']
+        if item['kind'] != 'model' or owner in props:
+            continue
+        metadata = item.get('assembly_metadata', {})
+        profiles = rig_profiles(metadata)
+        if not profiles:
+            continue
+        uses = [u for u in planned if u['object'] == owner]
+        # One player and one mapping per placement, including multi-rig assemblies.
+        rig = uses[0].get('rig') if uses else next(iter(profiles))
+        if rig not in profiles:
+            continue
+        mapping = uses[0].get('humanoid_bones') if uses else profiles[rig]
+        keyed = {t['node'] for t in shot.get('node_tracks', [])
+                 if t['object'] == owner and t.get('rig') in (None, rig)}
+        if not mapping or keyed.issuperset(mapping.values()):
+            continue
+        blocked = motion_review(metadata['rig_geometry'][rig])
+        clip = next((cid for _, cid in candidates if cid not in blocked), None)
+        if not clip:
+            continue
+        occupied = sorted((u['start'], u['end']) for u in uses)
+        for cursor, stop in visible_intervals(item, duration):
+            for start, end in [*occupied, (stop, stop)]:
+                if cursor < min(start, stop):
+                    yield AnimationClipUse(object=owner, rig=rig, humanoid_bones=mapping,
+                                           clip=clip, start=cursor, end=min(start, stop),
+                                           loop=True, ground_feet=mapping['Hips'] not in keyed).model_dump(mode='json')
+                cursor = max(cursor, end)
+                if cursor >= stop:
+                    break
+
+
 def validate_uses(uses,objects,duration,*,known=None):
     known={item['id']:item for item in (catalog()['clips'] if known is None else known)}
     lookup={item['name']:item for item in objects}

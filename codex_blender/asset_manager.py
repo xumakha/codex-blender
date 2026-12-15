@@ -82,6 +82,7 @@ class AssetManager:
         query=normalized(name).split();required={normalized(t) for t in tags or []}
         scored=[]
         for entry in self.read()['assets']:
+            if entry.get('superseded_by'):continue
             if category and normalized(entry['category'])!=normalized(category):continue
             if required and not required<={normalized(t) for t in entry['tags']}:continue
             text=normalized(' '.join([entry['name'],entry['description'],*entry['tags']]))
@@ -117,10 +118,11 @@ class AssetManager:
                 'animation_support':meta.get('animation_support',['transform']),
                 'preview_image':item['preview'],'version':meta.get('version',1)}
             for key in ('assembly_recipe','reuse_key','reuse_sources','component_assets','rigged',
-                        'preview_images','role','style'):
+                        'preview_images','role','style','standard_set','validated_glb_sha256'):
                 if meta.get(key):entry[key]=meta[key]
             previous=entries.get(entry['asset_id'])
             if previous and previous['source_file']!=entry['source_file']:raise ValueError('Duplicate asset ID with different source')
+            if previous and previous.get('superseded_by'):continue  # Original sidecars stay immutable.
             entries[entry['asset_id']]={**(previous or {}),**entry}
         with LOCK:
             document={'version':1,'assets':list(entries.values())}

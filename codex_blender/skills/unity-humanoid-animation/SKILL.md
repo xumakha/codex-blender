@@ -1,9 +1,12 @@
-# Unity Humanoid and Mixamo animation
+# unity-humanoid-animation
 
-When available_animation_clips lists verified human_motion clips, prefer a compatible clip for the required action. Select its exact id in animation_clips, identify its placement and shot-local start/end, offset, speed and loop. Choose by the visible action and clip metadata; never invent an unavailable clip.
+Cover listeners too. Idle in gaps, gesture on each line and react to the result. Check planted feet on the walkable floor beside worktops.
 
-Select the exact rig name from humanoid_rigs for the placement requirement. Leave humanoid_bones={} so the compiler resolves the supplied role mapping. Skip excluded_rigs pairs [requirement, rig]. Preserve existing bones, joint locations and rest proportions. If the rig lacks a compatible profile, retain editable node animation.
+In animation_clips use exact verified human_motion IDs from available_animation_clips. Match the visible action. Set placement, shot-local start/end, offset, speed and loop.
 
-Set ground_feet for supported motion and disable it for airborne action. For continuous one-handed carrying, grip selects an independent prop placement, LeftHand or RightHand and a prop-local handle point before scaling. The hand drives translation while placement keys control rotation and scale. Use separate contact-timed keys for pickup and release.
+Select the exact humanoid_rigs name, skip excluded_rigs pairs and leave humanoid_bones={} for role mapping. Keep rest joints intact. Use editable node keys for incompatible rigs.
 
-Clip motion controls mapped bones; do not author competing node tracks on those bones. Facial or prop nodes outside that mapping may retain separate keys. Placement keys provide the root trajectory: the renderer disables clip root motion. Match that trajectory and speed to foot planting rather than letting the body slide. Trim and offset the clip to align with narration/action beats. Inspect contact, silhouettes and transitions in multiple rendered Unity frames.
+Disable ground_feet only while airborne. For a carry, grip takes an independent prop, LeftHand or RightHand and a prop-local handle before scaling. The hand drives translation. Key rotation and scale separately, with contact keys for pickup and release.
+
+Clips own mapped bones. Key only independent facial and prop nodes alongside them. Root motion is disabled. Match placement keys to foot plants and offset the clip to the narration. Inspect contact, silhouettes and transitions in Unity frames.
+Split travel and stationary beats at the stop. Use match_travel only on the moving cycle. Finish blend_in before the first planted step or reaches.contact. Keep the target still from contact to release for a fixed press.

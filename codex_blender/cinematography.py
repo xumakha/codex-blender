@@ -112,7 +112,7 @@ def _fill(rect):
     return max((rect[2]-rect[0])/(SAFE[2]-SAFE[0]), (rect[3]-rect[1])/(SAFE[3]-SAFE[1]))
 
 
-def solve_view(box, direction, lens, aspect, fill, *, ortho=False):
+def solve_view(box, direction, lens, aspect, fill, *, ortho=False, centre_y=None):
     """Eye/target putting `box` at `fill` of the safe area, centred in it."""
     c = center(box)
     radius = max(.05, math.dist(box[0], box[1])/2)
@@ -134,18 +134,18 @@ def solve_view(box, direction, lens, aspect, fill, *, ortho=False):
         else:
             high = distance
     eye = [ci + d*high for ci, d in zip(c, direction)]
-    eye, target = _recenter(eye, c, lens, aspect, box, None)
+    eye, target = _recenter(eye, c, lens, aspect, box, None, centre_y)
     return eye, target, None
 
 
-def _recenter(eye, target, lens, aspect, box, ortho_scale):
+def _recenter(eye, target, lens, aspect, box, ortho_scale, centre_y=None):
     for _ in range(3):
         rect = project(eye, target, lens, aspect, box, ortho_scale=ortho_scale)
         if rect is None:
             break
         forward, right, up = _basis(eye, target)
         dx = (rect[0]+rect[2])/2 - (SAFE[0]+SAFE[2])/2
-        dy = (rect[1]+rect[3])/2 - (SAFE[1]+SAFE[3])/2
+        dy = (rect[1]+rect[3])/2 - (centre_y or (SAFE[1]+SAFE[3])/2)
         if ortho_scale:
             width, height = ortho_scale*aspect, ortho_scale
         else:
@@ -259,12 +259,17 @@ class Director:
                 boxes.append(_crop(box, focus) if index == 0 else box)
         return _union(boxes)
 
-    def solve(self, framing):
+    def solve(self, framing, *, zones=None):
         missing = [s for s in framing.subjects if s not in self.placements]
         if missing:
             raise ValueError('Camera subjects must be placements of this shot: ' + ', '.join(missing))
         elevation, fill, lens, focus, move = PRESETS[framing.shot]
         focus, move = framing.focus or focus, framing.move or move
+        centre_y = None
+        if zones and self.aspect < 1 and framing.shot in ('establishing', 'wide', 'medium'):
+            zone = zones['wide' if framing.shot == 'establishing' else framing.shot]
+            elevation, fill, lens = zone.elevation, zone.safe_fill, zone.lens
+            focus, centre_y = 'whole', zone.centre_y
         start = min(framing.start, self.duration)
         end = min(framing.end if framing.end is not None else self.duration, self.duration)
         if end <= start:
@@ -281,7 +286,7 @@ class Director:
         best = None
         for turn in (0, 20, -20, 40, -40, 60, -60, 90, -90):
             direction = _direction(AZIMUTH[side] + turn, elevation, yaw)
-            keys = self._keys(framing, direction, lens, fill, focus, move, start, end, ortho)
+            keys = self._keys(framing, direction, lens, fill, focus, move, start, end, ortho, centre_y)
             candidates = [(keys, self._check(framing, keys), turn, False)]
             if candidates[0][1] and not ortho:
                 pulled = self._pull_in(framing, keys)
@@ -305,17 +310,17 @@ class Director:
             warnings.append(f'camera turned {turn:+d} deg from side={side} to keep a clear view')
         warnings.extend(problems)
         first = keys[0]
-        camera = Camera(location=first.location, target=first.target, lens=first.lens,
+        camera = Camera(framing_kind=framing.shot, framing_focus=focus, location=first.location, target=first.target, lens=first.lens,
                         projection='orthographic' if ortho else 'perspective',
                         ortho_scale=first.ortho_scale or 10, keyframes=keys if len(keys) > 1 else [])
         return camera, warnings
 
-    def _keys(self, framing, direction, lens, fill, focus, move, start, end, ortho):
+    def _keys(self, framing, direction, lens, fill, focus, move, start, end, ortho, centre_y=None):
         aspect = self.aspect
         whole = self.subject_box(framing.subjects, start, end, focus)
 
         def key(time, box, fill_value, lens_value=lens):
-            eye, target, scale = solve_view(box, direction, lens_value, aspect, fill_value, ortho=ortho)
+            eye, target, scale = solve_view(box, direction, lens_value, aspect, fill_value, ortho=ortho, centre_y=centre_y)
             return CameraKeyframe(time=round(time, 4), location=tuple(round(v, 4) for v in eye),
                                   target=tuple(round(v, 4) for v in target), lens=lens_value,
                                   ortho_scale=round(scale, 4) if scale else None)

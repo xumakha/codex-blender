@@ -18,14 +18,24 @@ def _nodes(asset, root):
                 return set()
             nodes = json.loads(stream.read(length)).get('nodes', [])
     except (OSError, ValueError, struct.error):
-        return set()
-    return {node.get('name', str(index)) for index, node in enumerate(nodes) if 'mesh' in node}
+        return {}
+    parents = {child: index for index, node in enumerate(nodes) for child in node.get('children', [])}
+
+    def lineage(index):
+        seen = set()
+        while index is not None and index not in seen and index < len(nodes):
+            seen.add(index)
+            yield nodes[index].get('name', str(index))
+            index = parents.get(index)
+    # Mesh node index -> its own name plus every ancestor name, matching the
+    # Blender importer: a selector may name a mesh or any group containing it.
+    return {index: tuple(lineage(index)) for index, node in enumerate(nodes) if 'mesh' in node}
 
 def _selected(obj, names):
     patterns = obj.get('asset_nodes', [])
-    return {name for name in names if not patterns or any(
+    return {index for index, lineage in names.items() if not patterns or any(
         fnmatch.fnmatchcase(name.casefold(), pattern.casefold()) or pattern.casefold() in name.casefold()
-        for pattern in patterns)}
+        for pattern in patterns for name in lineage)}
 
 
 def _mesh_transforms(objects):

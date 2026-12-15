@@ -114,6 +114,9 @@ class Object(Model):
 
 
 class Camera(Model):
+    framing_kind: "ShotKind | None" = None
+    framing_focus: Literal['whole', 'upper', 'head', 'detail'] | None = None
+    OMIT_IF_NONE = ('framing_kind', 'framing_focus')
     auto_fit: bool = False
     subjects: list[str] = Field(default_factory=list, max_length=100)
     location: Vec3 = (7, -10, 6)
@@ -215,6 +218,9 @@ ShotKind = Literal['establishing', 'wide', 'medium', 'close_up', 'extreme_close_
 
 class ShotDirection(Model):
     """Director's intent for one shot, decided before any placement or keyframe."""
+    elevated_support: list[str] | None = Field(default=None, max_length=60,
+        description="Character requirement IDs only when the story explicitly requires standing or climbing on a non-walkable surface")
+    OMIT_IF_NONE = ('elevated_support',)
     purpose: str = Field(min_length=1, max_length=200)
     main_action: str = Field(min_length=1, max_length=200)
     secondary_actions: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=3)
@@ -227,7 +233,14 @@ class ShotDirection(Model):
     transition: Literal['cut', 'match_cut', 'fade', 'continuous'] = 'cut'
 
 
+SettingType = Literal['outdoor', 'indoor', 'abstract']
+StandardSet = Literal['countryside', 'street', 'park', 'room', 'workshop', 'studio', 'none']
+
+
 class ShotBrief(Model):
+    setting_type: SettingType | None = None
+    standard_set: StandardSet | None = None
+    location_id: str | None = Field(default=None, min_length=1, max_length=60)
     title: str = Field(min_length=1, max_length=200)
     start: float = Field(ge=0, le=MAX_DURATION)
     end: float = Field(gt=0, le=MAX_DURATION)
@@ -239,7 +252,7 @@ class ShotBrief(Model):
     elements: list[GeometryElement] = Field(default_factory=list)
     direction: ShotDirection | None = None
 
-    OMIT_IF_NONE = ('direction',)
+    OMIT_IF_NONE = ('direction', 'standard_set', 'location_id', 'setting_type')
 
 
 class ActionBinding(Model):
@@ -373,7 +386,7 @@ class ShotDesign(Model):
 class Shot(ShotBrief, ShotDesign):
     animation_clips: list[AnimationClipUse] = Field(default_factory=list,max_length=60)
     reaches: list[ReachUse] | None = Field(default=None, max_length=12)
-    OMIT_IF_NONE = ('direction', 'reaches')
+    OMIT_IF_NONE = (*ShotBrief.OMIT_IF_NONE, 'reaches')
     # Explicit logical identity survives shared GLB paths and asset replacements.
     prepared_placements: dict[str, str] = Field(default_factory=dict)
 
@@ -469,7 +482,15 @@ def validate_rigs(rigs, objects, duration):
             raise ValueError('Rig roots and their descendants cannot use repeat recipes')
 
 
+def validate_locations(shots):
+    choices = {}
+    for shot in shots:
+        if shot.location_id and choices.setdefault(shot.location_id, (shot.standard_set, shot.setting_type)) != (shot.standard_set, shot.setting_type):
+            raise ValueError('A location must keep one standard set across shots')
+
+
 def validate_shots(shots, duration):
+    validate_locations(shots)
     cursor = 0
     for shot in shots:
         if abs(shot.start - cursor) > .001 or shot.end <= shot.start:

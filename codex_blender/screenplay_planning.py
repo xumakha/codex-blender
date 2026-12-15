@@ -10,6 +10,8 @@ from typing import Literal
 from pydantic import Field, create_model
 
 from .config import asset_path
+from .models import SettingType, StandardSet, validate_locations
+from .standard_sets import available
 from .jobs import write_json
 from .models import (Model, VideoPlan, ShotBrief, ShotDirection, GeometryElement, ElementPart, SoundCue, MusicCue)
 from .planning import check_contract, check_inventory, normalize_inventory, signature
@@ -22,6 +24,10 @@ VERSION = 2
 
 
 class OutlineScene(Model):
+    location_id: str | None = Field(default=None, min_length=1, max_length=60)
+    standard_set: StandardSet | None = None
+    setting_type: SettingType | None = None
+    OMIT_IF_NONE = ('location_id', 'standard_set', 'setting_type')
     id: str = Field(pattern=r'^[A-Za-z][A-Za-z0-9_]{0,39}$')
     title: str = Field(min_length=1, max_length=200)
     source: str = Field(min_length=1, max_length=1500)
@@ -187,6 +193,7 @@ class ScreenplaySession:
         self.pid, self.draft, self.root = pid, draft, root
         self.common, self.contract, self.planner, self.validate = common, deepcopy(contract), planner, validate
         self.preparation, self.images = preparation, images
+        self.sets = available(root, draft) if preparation else {}
         self.requirements = {row.id: row for row in preparation.requirements} if preparation else {}
         self.catalog = _catalog(common, preparation)
         self.speech = list(contract.get('speech', []))
@@ -235,6 +242,15 @@ class ScreenplaySession:
         write_json(self.file, self.state)
 
     def validate_outline(self, outline):
+        validate_locations(outline.shots)
+        for slot in outline.shots:
+            if (self.draft.renderer == 'unity' and self.sets and not self.state.get('outline')
+                    and slot.standard_set == 'none' and slot.setting_type is None):
+                raise ValueError('Classify the custom location as outdoor, indoor or abstract')
+            if slot.standard_set not in (None, 'none') and slot.standard_set not in self.sets:
+                raise ValueError('Choose a registered standard set or none')
+            if self.sets and not self.state.get('outline') and (not slot.location_id or not slot.standard_set):
+                raise ValueError('Supply location_id and standard_set for each new shot')
         ids = [scene.id for scene in outline.shots]
         if len(ids) != len(set(ids)):
             raise ValueError('Outline scene IDs must be unique.')
@@ -304,12 +320,24 @@ class ScreenplaySession:
         value = self.planner(self.pid, self.draft, self.root, StoryOutline,
             {'prompt': self.draft.prompt, 'required_timeline': self.contract,
              'source_sections': [{'id': i, 'heading': text[:160]} for i, text in enumerate(self.sections)],
-             'prepared_requirements': self.catalog, 'speech_catalog': self.speech,
+             'standard_sets': self.sets, 'prepared_requirements': self.catalog, 'speech_catalog': self.speech,
              'preferred_voice_id': self.draft.voice_id,
              'preferred_voice_rate': self.draft.rate,
              'voice_mode': self.draft.voice_mode, 'output_defaults': self.common['output_defaults'],
              'support_assets': support_assets(self.common, self.draft)},
-            OUTLINE, 'screenplay-outline', self.validate_outline, images=self.images)
+            OUTLINE + """
+For Unity classify the physical location in setting_type (outdoor, indoor or abstract).
+Keep that choice stable across inserts and cutaways. Choose the closest standard set as base,
+add only what the story needs. countryside provides an open valley with a 100 x 72 x 64 m
+empty stage for large custom structures, villages and routes. Use room or studio for interiors.
+When standard_sets is populated, give each physical location a stable location_id. Choose ONE
+standard_set from the supplied keys by story setting, repeating both fields on every return to
+that place, including inserts. street = town road, park = garden/path, room = home interior,
+workshop = tabletop mechanisms, studio = seamless science/abstract stage. Use none only for a
+custom world, incompatible scale or a prepared complete environment. These sets already supply
+ground and background. Retain all story-specific prepared elements. For none outdoors the compiler adds grass and distant hills below the lowest
+topic bounds. Align independent supports. Without sets return null for standard_set.
+""", 'screenplay-outline', self.validate_outline, images=self.images)
         self.validate_outline(value)
         self.state['outline'] = value.model_dump(mode='json')
         self.save()
@@ -355,7 +383,7 @@ class ScreenplaySession:
             cues.append({'start': a, 'end': b, 'text': line.text, 'voice_id': voice,
                          'rate': self.draft.rate if line.rate is None else line.rate, 'audio': None})
             cursor = b
-        shot = ShotBrief(title=slot.title, start=start, end=end, setting=script.setting,
+        shot = ShotBrief(title=slot.title, location_id=slot.location_id, standard_set=slot.standard_set, setting_type=slot.setting_type, start=start, end=end, setting=script.setting,
             actions=script.actions, animate=bool(script.actions), narration=cues, elements=elements,
             direction=script.direction)
         check_inventory(SimpleNamespace(shots=[shot], captions=outline.captions), self.draft.prompt)

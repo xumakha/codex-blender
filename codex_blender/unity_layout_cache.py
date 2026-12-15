@@ -18,7 +18,10 @@ def brief_contract(brief):
     """Local visual intent; narration and absolute cut positions do not change poses."""
     elements = [element.model_dump(mode='json', exclude={'source', 'asset_paths'})
                 for element in brief.elements]
-    return {'title': brief.title, 'duration': round(brief.end-brief.start, 6),
+    location = {k: getattr(brief, k) for k in ('standard_set', 'location_id', 'setting_type') if getattr(brief, k, None)}
+    if brief.direction and brief.direction.elevated_support:
+        location['elevated_support'] = brief.direction.elevated_support
+    return {**location, 'title': brief.title, 'duration': round(brief.end-brief.start, 6),
             'setting': brief.setting, 'actions': brief.actions, 'animate': brief.animate,
             'elements': sorted(elements, key=lambda element: element['id'])}
 

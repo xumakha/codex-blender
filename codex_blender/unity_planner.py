@@ -6,6 +6,7 @@ from pydantic import Field
 from .models import (Model, Vec3, Color, Keyframe, Camera, AreaLight, NodeTrack,
                      ActionBinding, Object, Shot, SceneSpec, AnimationClipUse, ReachUse)
 from .jobs import write_json
+from . import standard_sets as sets
 from .spatial_relations import SpatialRelation, resolve_relations, check_layout
 from .cinematography import Framing, Director, action_side
 from .unity_layout_cache import (REVISION as CONTEXT_REVISION, LayoutContracts, brief_contract,
@@ -23,7 +24,8 @@ class Placement(Model):
     # Optional intent; the compiler computes the rest location from measured geometry.
     relation: SpatialRelation | None = None
 
-    OMIT_IF_NONE = ('relation',)
+    on_stage: bool | None = None
+    OMIT_IF_NONE = ('relation', 'on_stage')
 
 
 class Label(Model):
@@ -36,6 +38,7 @@ class Label(Model):
 
 
 class UnityLayout(Model):
+    repair_base: sets.RepairBase | None = None
     shot_index: int = Field(ge=0, le=59)
     background: Color
     ambient: float = Field(ge=0, le=10)
@@ -51,7 +54,7 @@ class UnityLayout(Model):
     # Optional arm IK reaches layered over playing clips (hand contact with props and controls).
     reaches: list[ReachUse] | None = Field(default=None, max_length=12)
 
-    OMIT_IF_NONE = ('framing', 'reaches')
+    OMIT_IF_NONE = ('framing', 'reaches', 'repair_base')
 
 
 class UnityLayouts(Model):
@@ -115,6 +118,18 @@ def apply_compositions(layouts, repaired, catalog):
 
 INSTRUCTIONS = '''Plan camera, placement and motion for the supplied storyboard shots using the supplied
 finished reusable assemblies. Unity, not Blender, assembles and renders the scenes. Return JSON only.
+Leave repair_base null for new shots. Combine the closest base with custom story geometry.
+For countryside the dirt road runs along X at Y=36..40. Connect routes at the stage edge.
+For custom outdoor locations, align independent supports at one level. Grass and distant scenery
+are automatic. Frame the action, excluding terrain and backdrop from subjects.
+When shot.stage is given the backdrop, lighting and support already exist. Do not add them.
+Use character_support for people when stage.walkable is false. Keep props on the stage.
+Place the main action inside stage.size centred on stage.centre. For each independent resting
+root set on_stage=true, with desired world XY and rest pose. The compiler seats its measured
+bottom and shifts location keys with it. Use false for airborne items, raised or attached props
+and relation-driven placements. Include framing with subject placement names only.
+For portrait choose medium for the whole lead with set context, wide for more setting.
+Use close_up for details. Prefer a three-quarter view (front_left or front_right) within the supplied camera zones, away from walls and side props.
 When available_animation_clips is supplied, prefer a verified clip matching the action, mood and
 timing. Select its exact id, placement name, interval and rig from humanoid_rigs[requirement].
 Skip excluded_rigs pairs [requirement, rig]. Return humanoid_bones={} for that named rig.
@@ -217,6 +232,10 @@ def build_scene(layouts, plan, catalog, draft):
     for layout, brief in zip(layouts.shots, plan.shots):
         layout = layout.model_copy(deep=True)
         duration = brief.end - brief.start
+        base = sets.base_for(brief, layout)
+        if base in sets.IDS:
+            sets.stage_layout(base, layout, catalog,
+                              (brief.direction.elevated_support or ()) if brief.direction else ())
         directed = layout.framing is not None or any(p.relation is not None for p in layout.placements)
         if directed:
             unknown = sorted({p.requirement for p in layout.placements} - set(catalog))
@@ -228,9 +247,11 @@ def build_scene(layouts, plan, catalog, draft):
             notes += check_layout(layout.placements, catalog, related=related)
             if layout.framing is not None:
                 director = Director(layout.placements, catalog, plan.width, plan.height, duration)
-                layout.camera, camera_notes = director.solve(layout.framing)
+                layout.camera, camera_notes = director.solve(
+                    layout.framing, zones=sets.cameras(base) if base else None)
                 notes += camera_notes
                 subjects = layout.framing.subjects
+                layout.camera.subjects = subjects
                 key = tuple(sorted({next(p.requirement for p in layout.placements if p.name == n) for n in subjects}))
                 side = action_side(layout.camera, [director.box_at(n, 0) for n in subjects])
                 if previous_side and previous_side[0] == key and side and previous_side[1] and side != previous_side[1]:
@@ -306,6 +327,9 @@ def build_scene(layouts, plan, catalog, draft):
                             for use in layout.animation_clips)
             if not clip_motion and not any(any(binding.start - .001 <= key.time <= binding.end + .001 for key in keys) for keys in candidates):
                 raise ValueError('Unity action binding needs explicit motion/visibility keyframes')
+        if base:
+            transform = sets.ground_transform(layout, catalog, duration) if base == 'auto-ground' else None
+            sets.attach(base, layout, objects, transform)
         shots.append(Shot(**brief.model_dump(), objects=objects, rigs=[], ground=False,
             background=layout.background, floor=layout.background, ambient=layout.ambient,
             lights=layout.lights, camera=layout.camera, node_tracks=layout.node_tracks, animation_clips=layout.animation_clips,
@@ -439,14 +463,21 @@ def repair_cached_layouts(pid, draft, root, plan, catalog, layouts, task, planne
             from .mixamo import planning_context
             repair_task.update(planning_context(repair_task['assemblies']))
         try:
+            def validate_new(value):
+                if value.repair_base is not None:
+                    raise ValueError('Reserve repair_base for rendered shot repairs')
+                if sets.base_for(plan.shots[index], value) and value.framing is None:
+                    raise ValueError('Supply framing with topic subjects for the standard set')
+                validators[index](value)
+
             fixed = planner(pid, draft, root, UnityLayout, repair_task,
                 INSTRUCTIONS+'\nPlan or repair ONLY the supplied shot for the current storyboard. '
                 'Return one UnityLayout with the exact shot_index. Add missing required placements '
                 'using the existing assemblies. Preserve working placements, motion, labels and '
                 'action bindings wherever possible. Other shots are retained by the app.',
-                f'unity-layout-shot-{index+1:02d}-repair', validators[index], images=[],
+                f'unity-layout-shot-{index+1:02d}-repair', validate_new, images=[],
                 attempts=1+(draft.max_repair_attempts if draft.auto_repair else 0), timeout_seconds=180)
-            validators[index](fixed)
+            validate_new(fixed)
         except ValueError as exc:
             errors[index] = str(exc)
         else:
@@ -503,6 +534,9 @@ def plan_prepared(pid, draft, root, plan, preparation, prepared_data, *, auto_re
     task = {'dimensions': [plan.width, plan.height], 'style': plan.style,
             'assemblies': compact, 'shots': [{'shot_index': i, 'title': shot.title,
                 'duration': round(shot.end - shot.start, 6), 'setting': shot.setting, 'actions': shot.actions,
+                'setting_type': shot.setting_type, 'standard_set': shot.standard_set,
+                **({**sets.support_context(shot.standard_set),
+                    'camera_zones': {k: v.model_dump() for k,v in sets.cameras(shot.standard_set).items()}} if shot.standard_set in sets.IDS else {}),
                 'required': sorted({e.requirement_id for e in shot.elements
                                     if e.requirement_id and e.construction != 'overlay'}),
                 **({'direction': shot.direction.model_dump(mode='json')} if shot.direction else {})}

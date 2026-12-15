@@ -184,6 +184,112 @@ class UnityBackendTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def idle_packet(self, *, humanoid=True, blocked=(), verified=True):
+        from codex_blender import mixamo
+        if humanoid:
+            bones = list(mixamo.PROCEDURAL.values())
+            self.model.with_suffix('.unity.json').write_text(json.dumps({
+                'nodes': ['hinge'], 'rigs': {'rig': bones},
+                'rig_geometry': {'rig': {b: {'head':[0,0,0], 'tail':[0,1,0]} for b in bones}}}))
+        clips = [dict(id=key*24, name=name, human_motion=verified or key == 'a', length=1,
+                      asset_path='Assets/FrameStudio/Library/animations/mixamo/'+name+'.fbx',
+                      clip_name=name) for key, name in [('a','Wave'), ('b','BreathingIdle'),
+                                                        ('c','HappyIdle'), ('d','SadIdle')]]
+        scene = self.scene.model_dump(mode='json')
+        with patch.object(mixamo, 'catalog', return_value={'clips': clips}), \
+             patch.object(mixamo, 'motion_review', return_value=blocked):
+            result = unity_backend.compile_packet(self.scene, self.assets)
+        self.assertEqual(scene, self.scene.model_dump(mode='json'))
+        return result['shots'][0]['animation_clips']
+
+    def test_idle_fills_only_visible_gaps_and_preserves_planner_mapping(self):
+        from codex_blender.mixamo import PROCEDURAL
+        shot = self.scene.shots[0]
+        shot.objects[0].visible = False
+        shot.objects[0].keyframes = [Keyframe(time=.1, visible=True), Keyframe(time=1, visible=False)]
+        shot.animation_clips = [AnimationClipUse(object='assembly', clip='a'*24, rig='rig',
+                                humanoid_bones=PROCEDURAL, start=a, end=b)
+                                for a, b in [(.6, .8), (.2, .4)]]
+        uses = self.idle_packet()
+        self.assertEqual([u['clip_name'] for u in uses[:2]], ['Wave', 'Wave'])
+        self.assertEqual([(u['start'], u['end']) for u in uses[2:]], [(.1,.2), (.4,.6), (.8,1)])
+        for use in uses[2:]:
+            self.assertEqual(use['humanoid_bones'], PROCEDURAL)
+            self.assertEqual(use['clip_name'], 'BreathingIdle')
+            self.assertTrue(use['loop'] and use['ground_feet'])
+
+    def test_idle_respects_profiles_tracks_exclusions_and_visibility(self):
+        self.assertEqual(self.idle_packet(humanoid=False), [])
+        self.assertEqual(self.idle_packet(verified=False), [])
+        self.assertEqual(self.idle_packet(blocked={'b'*24}), [])
+        self.assertEqual(self.idle_packet()[0]['end'], 1.1)  # independent hinge is fine
+        shot = self.scene.shots[0]
+        shot.objects[0].visible = False
+        self.assertEqual(self.idle_packet(), [])
+        shot.objects[0].visible = True
+        shot.node_tracks.append(NodeTrack(object='assembly', rig='rig', node='head',
+                                          keyframes=[Keyframe(time=0, rotation=(1,0,0))]))
+        self.assertTrue(self.idle_packet()[0]['ground_feet'])
+
+    def test_partial_idle_keeps_avatar_and_respects_keyed_hips_and_full_pose(self):
+        from codex_blender.mixamo import PROCEDURAL
+        shot = self.scene.shots[0]
+        for bone in PROCEDURAL.values():
+            shot.node_tracks.append(NodeTrack(object='assembly', rig='rig', node=bone,
+                                              keyframes=[Keyframe(time=0, rotation=(1,0,0))]))
+            if bone == PROCEDURAL['Hips']:
+                use, = self.idle_packet()
+                self.assertEqual(use['humanoid_bones'], PROCEDURAL)
+                self.assertFalse(use['ground_feet'])
+        self.assertEqual(self.idle_packet(), [])
+
+    def test_explicit_clip_still_rejects_keyed_bone(self):
+        from codex_blender.mixamo import PROCEDURAL
+        shot = self.scene.shots[0]
+        shot.node_tracks.append(NodeTrack(object='assembly', rig='rig', node='head',
+                                          keyframes=[Keyframe(time=0, rotation=(1,0,0))]))
+        shot.animation_clips = [AnimationClipUse(object='assembly', clip='a'*24, rig='rig',
+                                humanoid_bones=PROCEDURAL, start=.2, end=.8)]
+        with self.assertRaisesRegex(ValueError, 'node track'):
+            self.idle_packet()
+
+    def test_idle_only_uses_explicit_emotion_and_falls_back_to_breathing(self):
+        from codex_blender.models import ShotDirection
+        shot = self.scene.shots[0]
+        shot.direction = ShotDirection(purpose='Act', main_action='Wave', silent_read='Wave',
+                                       emotion='happy', shot='close_up')
+        self.assertEqual(self.idle_packet()[0]['clip_name'], 'HappyIdle')
+        self.assertEqual(self.idle_packet(blocked={'c'*24})[0]['clip_name'], 'BreathingIdle')
+        shot.direction.emotion = 'sad'
+        self.assertEqual(self.idle_packet()[0]['clip_name'], 'SadIdle')
+        shot.direction.emotion = 'sad to happy'
+        self.assertEqual(self.idle_packet()[0]['clip_name'], 'BreathingIdle')
+
+    def test_idle_respects_grip_prop_and_cannot_supply_missing_reach_coverage(self):
+        from codex_blender.mixamo import PROCEDURAL
+        from codex_blender.models import ReachUse
+        shot = self.scene.shots[0]
+        shot.objects.append(shot.objects[0].model_copy(update={'name': 'prop'}))
+        shot.animation_clips = [AnimationClipUse(
+            object='assembly', rig='rig', humanoid_bones=PROCEDURAL, clip='a'*24, start=.2, end=.8,
+            grip={'prop':'prop', 'hand':'LeftHand', 'handle':[0,0,0]})]
+        shot.reaches = [ReachUse(object='assembly', target='prop', hand='RightHand',
+                                 start=.3, contact=.4, release=.6, end=.7)]
+        uses = self.idle_packet()
+        self.assertEqual([(u['object'], u['start'], u['end']) for u in uses],
+                         [('assembly', .2, .8), ('assembly', 0, .2), ('assembly', .8, 1.1)])
+        self.assertEqual(uses[0]['grip']['prop'], 'prop')
+        shot.reaches[0].end = 1
+        with self.assertRaisesRegex(ValueError, 'Reach'):
+            self.idle_packet()
+
+    def test_bridge_installs_shader_idempotently(self):
+        project = self.root/'project'
+        unity_backend.install(project)
+        shader = project/'Assets/FrameStudio/Runtime/SoftSky.shader'
+        self.assertTrue(shader.is_file())
+        self.assertEqual(unity_backend.install(project)['installed'], [])
+
     def test_packet_preserves_native_pivots_hierarchy_keys_and_coordinate_contract(self):
         packet = unity_backend.compile_packet(self.scene, self.assets)
         self.assertEqual(packet['frames_total'], 33)

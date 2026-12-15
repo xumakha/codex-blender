@@ -219,6 +219,37 @@ class UnityQualityTests(unittest.TestCase):
             ('codex_blender.unity_quality._preview',{'return_value':self.output})]:
             p=patch(target,**kwargs);self.addCleanup(p.stop);p.start()
 
+    def test_measured_failure_overrides_pass_and_only_repairs_unapproved_shot(self):
+        reviews = []
+        def measure(index, width):
+            for file in (self.output/'review').glob(f'shot_{index:02d}_*.png'):
+                image = Image.open(file).convert('RGB')
+                image.paste('green', (0, 0, 6, 15))
+                image.save(file)
+                pose = Path(str(file)+'.pose.json')
+                data = json.loads(pose.read_text())
+                data['objects'] = [dict(name='hero', screen_rect=[.2,.3,.2+width,.4])]
+                pose.write_text(json.dumps(data))
+        measure(1, .4)
+        measure(2, .1)
+
+        def planner(pid, draft, root, schema, task, *args, **kwargs):
+            index = task['shot_index']
+            if schema is quality.UnityShotRepair:
+                self.assertEqual(index, 1)
+                self.assertIn('screen share', task['issues'][0])
+                measure(1, .1)  # New evidence must not retroactively fail approved work.
+                measure(2, .4)
+                return quality.UnityShotRepair(shot_index=index, camera=Camera(location=(1,-6,3)))
+            reviews.append(index)
+            return quality.UnityQualityReview(shots=[quality.ShotReview(shot_index=index, verdict='pass')])
+
+        with patch('codex_blender.director.call_planner', side_effect=planner):
+            result = quality.review_scene('project', self.draft, self.scene, self.catalog, self.assets)
+        self.assertEqual(reviews, [0,1,1])
+        self.assertEqual(result.shots[0], self.scene.shots[0])
+        self.assertEqual(result.shots[1].camera.location, (1,-6,3))
+
     def test_failed_review_blocks_export_when_automatic_repairs_disabled(self):
         self.draft.auto_repair=False
         def planner(pid,draft,root,schema,task,*args,**kwargs):

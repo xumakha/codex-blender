@@ -29,6 +29,7 @@ namespace FrameStudio.Editor
         static Scene scene, previousScene;
         static FrameStudioTimeline timeline;
         static RenderTexture texture;
+        static Action restoreShadows;
         static Texture2D pixels;
         static readonly List<Tuple<int, float, string>> reviews = new List<Tuple<int, float, string>>();
         static double nextPoll, started;
@@ -123,6 +124,8 @@ namespace FrameStudio.Editor
             packet = JObject.Parse(File.ReadAllText(Path.Combine(output, "unity-scene.json")));
             request = value;
             previousScene = SceneManager.GetActiveScene();
+            FrameStudioLook.EnsureRenderer();
+            restoreShadows = FrameStudioLook.EnableShadows((UniversalRenderPipelineAsset)GraphicsSettings.currentRenderPipeline);
             currentShot = -1; frame = 0; reviewIndex = 0;
             warmup = true;
             started = EditorApplication.timeSinceStartup;
@@ -336,12 +339,14 @@ namespace FrameStudio.Editor
             foreach (JObject item in shot["objects"])
                 if (item["parent"]?.Type == JTokenType.String)
                     objects[(string)item["name"]].SetParent(objects[(string)item["parent"]], false);
+            var tracked = new HashSet<Transform>();
             foreach (JObject track in (JArray)shot["node_tracks"] ?? new JArray())
             {
                 string objectName = (string)track["object"], node = (string)track["node"], rig = (string)track["rig"];
                 // Node names belong to the imported assembly, never its placement wrapper.
                 // Both may share a name; binding the wrapper would overwrite root animation.
                 var target = Find(importedRoots[objectName], node, rig);
+                tracked.Add(target);
                 var binding = timeline.bindings.FirstOrDefault(b => b.target == target && b.delta);
                 if (binding == null)
                 {
@@ -390,6 +395,7 @@ namespace FrameStudio.Editor
                                 FrameStudioTimeline.Position(FrameStudioTimeline.Vector(bounds[0],Vector3.zero)),
                                 FrameStudioTimeline.Position(FrameStudioTimeline.Vector(bounds[1],Vector3.zero)));
                     player.Initialize(actor,mapping);clipPlayers[owner]=player;
+                    player.PreserveTracks(tracked);
                     timeline.clipPlayers.Add(player);
                 }
                 Transform prop=null, hand=null;
@@ -426,32 +432,49 @@ namespace FrameStudio.Editor
             camera.overrideSceneCullingMask = sceneMask;
             camera.aspect = (float)packet["width"] / (float)packet["height"];
             camera.nearClipPlane = .05f; camera.farClipPlane = 2000;
-            camera.clearFlags = CameraClearFlags.SolidColor;
-            camera.backgroundColor = FrameStudioTimeline.ColorValue((string)shot["background"]);
-            camera.GetUniversalAdditionalCameraData().renderPostProcessing = false;
             timeline.sceneCamera = camera;
-            RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = Color.white * Mathf.Clamp((float)shot["ambient"], .05f, 2);
-            RenderSettings.skybox = null;
+            timeline.Sample(0);
+            string directory = Scenes + "/" + Path.GetFileName(output);
+            // The sky material needs a folder registered with the AssetDatabase immediately.
+            if (!AssetDatabase.IsValidFolder(Scenes))
+                AssetDatabase.CreateFolder("Assets/FrameStudio", "Scenes");
+            if (!AssetDatabase.IsValidFolder(directory))
+                AssetDatabase.CreateFolder(Scenes, Path.GetFileName(output));
+            string scenePath = directory + $"/Shot_{index + 1:00}.unity";
+            FrameStudioLook.Apply(camera, FrameStudioTimeline.ColorValue((string)shot["background"]),
+                                  (float?)shot["ambient"] ?? .5f, scenePath);
+            var lights = shot["lights"] as JArray ?? new JArray();
+            if (lights.Count == 0) lights = new JArray(new JObject());
             int lightIndex = 0;
-            foreach (JObject item in shot["lights"])
+            foreach (JObject item in lights)
             {
                 var lightObject = new GameObject("Frame Studio Light " + lightIndex);
                 lightObject.transform.SetParent(root.transform, false);
-                lightObject.transform.position = FrameStudioTimeline.Position(FrameStudioTimeline.Vector(item["location"], Vector3.one));
+                var position = FrameStudioTimeline.Position(FrameStudioTimeline.Vector(item["location"], Vector3.zero));
+                if (lightIndex == 0 && (position.sqrMagnitude < .0001f || Mathf.Abs(position.normalized.y) > .98f
+                    || Vector3.Dot(position.normalized, -camera.transform.forward) > .98f))
+                {
+                    var right = Vector3.ProjectOnPlane(camera.transform.right, Vector3.up).normalized;
+                    position = 7 * Vector3.up - 5 * right - 4 * Vector3.Cross(right, Vector3.up);
+                }
+                lightObject.transform.position = position;
                 var light = lightObject.AddComponent<Light>();
                 light.type = lightIndex == 0 ? LightType.Directional : LightType.Point;
-                lightObject.transform.LookAt(Vector3.zero);
-                light.color = FrameStudioTimeline.ColorValue((string)item["color"]);
-                light.intensity = Mathf.Clamp((float)item["energy"] / 1200, .05f, 8);
+                if (lightIndex == 0)
+                {
+                    lightObject.transform.LookAt(Vector3.zero);
+                    RenderSettings.sun = light;
+                    light.shadowStrength = .78f;
+                    light.shadowBias = .035f;
+                    light.shadowNormalBias = .25f;
+                    light.GetUniversalAdditionalLightData().usePipelineSettings = false;
+                }
+                light.color = FrameStudioTimeline.ColorValue((string)item["color"] ?? "#fff1dd");
+                light.intensity = Mathf.Clamp(((float?)item["energy"] ?? 1500) / 1200, .05f, 8);
                 light.range = 60;
                 light.shadows = lightIndex == 0 ? LightShadows.Soft : LightShadows.None;
                 lightIndex++;
             }
-            timeline.Sample(0);
-            string directory = Scenes + "/" + Path.GetFileName(output);
-            Directory.CreateDirectory(Path.Combine(Project, directory));
-            string scenePath = directory + $"/Shot_{index + 1:00}.unity";
             EditorSceneManager.SaveScene(scene, scenePath);
             File.WriteAllText(Path.Combine(output, $"unity-shot-{index + 1:00}.json"),
                 new JObject { ["scene_path"] = scenePath, ["title"] = shot["title"],
@@ -461,7 +484,9 @@ namespace FrameStudio.Editor
         static void Capture(float at, string path)
         {
             timeline.Sample(at);
-            var renderRequest = new UniversalRenderPipeline.SingleCameraRequest { destination = texture };
+            // URP's SingleCameraRequest skips the camera volume update and can
+            // inherit a stale Editor grading stack. Render this base camera normally.
+            var renderRequest = new RenderPipeline.StandardRequest { destination = texture };
             if (!RenderPipeline.SupportsRenderRequest(timeline.sceneCamera, renderRequest))
                 throw new InvalidOperationException("The active Unity render pipeline does not support URP camera rendering");
             // Initialize URP material state before reading the first skinned frame.
@@ -525,6 +550,8 @@ namespace FrameStudio.Editor
 
         static void Finish(bool refresh = true)
         {
+            restoreShadows?.Invoke();
+            restoreShadows = null;
             CloseShot();
             if (previousScene.IsValid() && previousScene.isLoaded) SceneManager.SetActiveScene(previousScene);
             if (texture) { texture.Release(); UnityEngine.Object.DestroyImmediate(texture); }

@@ -33,6 +33,14 @@ namespace FrameStudio
         Avatar ownedAvatar;
         public IEnumerable<Transform> MappedBones { get; private set; } = Array.Empty<Transform>();
         Transform hips, assembly;
+        (Transform bone, Vector3 position, Quaternion rotation, Vector3 scale)[] keyed =
+            Array.Empty<(Transform, Vector3, Quaternion, Vector3)>();
+
+        public void PreserveTracks(HashSet<Transform> tracks)
+        {
+            keyed = MappedBones.Where(tracks.Contains)
+                .Select(t => (t, t.localPosition, t.localRotation, t.localScale)).ToArray();
+        }
         readonly List<(Transform foot, Vector3 local)> soles = new List<(Transform,Vector3)>();
         float floor = float.PositiveInfinity;
 
@@ -275,6 +283,12 @@ namespace FrameStudio
         {
             var entry = entries.FirstOrDefault(e => at >= e.start && at <= e.end);
             if (entry == null) return;
+            // Timeline has already applied calibrated local keys for this absolute time.
+            for (int i = 0; i < keyed.Length; i++)
+            {
+                var t = keyed[i].bone;
+                keyed[i] = (t, t.localPosition, t.localRotation, t.localScale);
+            }
             // Recompute both poses at absolute times, including on seeks and resume.
             float blend = entry.blendIn >= 0 ? Mathf.Min(entry.blendIn, (entry.end-entry.start)*.5f)
                                              : Mathf.Min(.15f, (entry.end-entry.start)*.25f);
@@ -293,6 +307,13 @@ namespace FrameStudio
                 }
             }
             else Evaluate(entry,at);
+            // Restore after both sides of a blend, before computing sole contact.
+            foreach (var key in keyed)
+            {
+                key.bone.localPosition = key.position;
+                key.bone.localRotation = key.rotation;
+                key.bone.localScale = key.scale;
+            }
             if (entry.groundFeet && hips && soles.Count == 8)
             {
                 // Humanoid root height is measured on the source avatar. Anchor

@@ -1,6 +1,6 @@
 {
   "id": "environment-design",
-  "version": 1,
+  "version": 3,
   "description": "Coherent reusable settings, terrain and scale relationships",
   "references": [
     "validation.md"

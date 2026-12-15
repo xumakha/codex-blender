@@ -9,6 +9,7 @@ from pydantic import Field
 
 from .asset_context import catalog_batches, compact_model, select_models, model_index
 from .planner_input import input_bytes, task_json
+from .standard_sets import available
 from .asset_preparation import (AssetPreparation, PreparedRequirement, POLICY_VERSION, PREPARE,
                                 check_models, fingerprint, validate_preparation, validate_requirement)
 from .jobs import write_json
@@ -330,6 +331,7 @@ class InventorySession:
     def __init__(self, pid, draft, root, models, cache_key, planner):
         from . import studio
         self.pid, self.draft, self.root, self.models = pid, draft, root, models
+        self.standard_sets = available(root, draft)
         self.cache_key, self.planner = cache_key, planner
         self.folder = studio.project_path(pid)
         self.file = self.folder/'inventory-state.json'
@@ -412,6 +414,7 @@ class InventorySession:
         """Read complete recipes only after semantic selection from a full index page."""
         library = {model['path']:model for model in self.models}
         models = [library.get(model['path'], model) for model in models]
+        models = [model for model in models if not model.get('superseded_by')]
         if not self.large_catalog(models):
             return [compact_model(model) for model in models]
         by_path = {model['path']: model for model in models}
@@ -861,6 +864,7 @@ class InventorySession:
             compact_pending = [{**item, 'requirement': PreparedRequirement.model_validate(item['requirement']).model_dump(
                 mode='json', exclude_defaults=True)} for item in pending] if expanded else pending
             task = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION,
+                    'standard_sets': self.standard_sets,
                     'unresolved_requirements' if expanded else 'invalid_requirements': compact_pending,
                     'retained_requirements': [summary(entry['value']) for entry in self.parts()[0]
                                               if entry['token'] not in requested]}
@@ -1038,7 +1042,7 @@ class InventorySession:
             report = self.planner(self.pid, self.draft, self.root, InventoryAudit,
             {'prompt': self.draft.prompt, 'retained_requirements': [_summary(row.model_dump(mode='json'))
              for row in inventory.requirements], 'constraints': inventory.constraints,
-             'models': models, 'asset_policy': POLICY_VERSION},
+             'models': models, 'standard_sets': self.standard_sets, 'asset_policy': POLICY_VERSION},
                 PREPARE+AUDIT, 'assets-audit', valid, attempts=1, on_response=capture)
             if not captured:
                 valid(report)
@@ -1051,7 +1055,7 @@ class InventorySession:
     def run(self):
         self.save()
         if not self.state['entries']:
-            task = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION}
+            task = {'prompt': self.draft.prompt, 'asset_policy': POLICY_VERSION, 'standard_sets': self.standard_sets}
             if self.large_catalog(self.models):
                 candidates = []
                 for page in self.search_pages(self.models, task):

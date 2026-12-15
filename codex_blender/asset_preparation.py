@@ -30,6 +30,8 @@ class PreparedRequirement(Model):
     # A reused assembly can have one parent link per expanded object. Keep
     # complete existing rigs instead of rejecting recipes with >150 parts.
     required_links: list[ComponentLink] = Field(default_factory=list,max_length=4000)
+    section_faces: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    OMIT_IF_NONE = ('section_faces',)
     missing: str = Field(default='',max_length=2000)
 
 class AssetPreparation(Model):
@@ -82,7 +84,18 @@ it, and which existing model to adapt in missing. For genuinely absent geometry,
 procedural modules cannot assemble it. Leave objects=[] only for those requirements. Reuse any existing
 compatible rig instead of rebuilding it. Never regenerate the library for a new video.
 Full-body characters need full-body models, not expression heads.
-Choose an existing assembled environment when it fits, or prepare it from relevant existing modules.
+For a cutaway, list opaque section plane object names in section_faces (null otherwise).
+Cap the exposed solid with contrasting material layers. Seat interior parts within the opening.
+Use one structure and placement for complete and cutaway states, hiding only the near shell.
+Never substitute a translucent tube beside the solid.
+Choose the closest standard set as base, add only what the story needs. Use countryside for
+large custom terrain, buildings and connected roads on its clear stage.
+When standard_sets is populated, screenplay supplies the complete matching backdrop automatically
+(street, park, home room, workshop tabletop or abstract studio). Exclude that generic scenery,
+floor and decoration from inventory and audits. Never assemble another copy or list the standard
+set as a requirement. Keep topic-specific scenery and interactive props on the stage. Prepare a
+custom environment only if no supplied set fits the requested world, action or scale.
+Otherwise choose an existing assembled environment when it fits, or prepare it from relevant modules.
 Catalog entries with prepared_assembly already contain reusable component objects and real rigs.
 Copy those objects and rigs into the requirement (you may move the assembly as a group), rather than
 rebuilding it or treating the combined preview GLB as an unarticulated whole. These are existing assets.
@@ -117,12 +130,15 @@ def model_inventory(assets,root):
         try:sidecar=asset_path(asset['path'],root).with_suffix('.asset.json')
         except (OSError,ValueError):continue
         meta=dict(registry.get(asset['path'],{}))
+        if meta.get('superseded_by'):item['superseded_by']=meta['superseded_by']
         try:meta.update(json.loads(sidecar.read_text(encoding='utf-8')))
         except (ValueError,OSError):pass
         if not isinstance(meta,dict):meta={}
         item.update({key:meta[key] for key in ('dimensions','category','pack','rigged','component_assets','assembly_recipe',
                     'asset_id','available_parameters','attachment_points','pivot','animation_support','movable_parts') if key in meta})
-        if meta.get('assembly_recipe'):
+        # A set is injected whole after framing. Its editable recipe can contain hundreds
+        # of static nodes and is never a topic assembly for inventory transcription.
+        if meta.get('assembly_recipe') and not meta.get('standard_set') and not meta.get('superseded_by'):
             try:
                 recipe=json.loads(asset_path(meta['assembly_recipe'],root).read_text(encoding='utf-8'))
                 keys=('name','kind','asset','parent','location','rotation','scale','visible','opacity','repeat',
@@ -182,6 +198,11 @@ def validate_requirement(requirement,models,prompt,root):
             raise ValueError(f'{requirement.label}: rig và liên kết cần component hiện có')
         return
     if not requirement.missing and not paths(requirement):raise ValueError(f'{requirement.label}: nếu đây là camera/âm thanh/thông số/điều cấm thì chuyển sang constraints; nếu là vật thể cần xuất hiện thì chọn model hoặc ghi missing')
+    components = {o.name: o for o in requirement.objects}
+    for name in requirement.section_faces or ():
+        face = components.get(name)
+        if not face or face.kind == 'empty' or face.opacity < 1 or face.transmission:
+            raise ValueError('Cutaway section faces must be named opaque solid parts: '+name)
     check_models(requirement.objects,allowed,root)
     validate_objects(requirement.objects,Camera(),1)
     validate_rigs(requirement.rigs,requirement.objects,1)

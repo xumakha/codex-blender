@@ -153,9 +153,14 @@ def add_object(data, assets, font, mesh_cache=None):
         bpy.context.view_layer.update()
         selectors=data.get('asset_nodes',[])
         if selectors:
+            def lineage(node):
+                # A selector may name the mesh itself or any authored group above it
+                # (e.g. an empty 'street_lights' holding 'Cylinder.048').
+                while node is not None and node in imported:
+                    yield node.name.casefold();node=node.parent
             chosen=[child for child in imported if child.type=='MESH' and any(
-                fnmatch.fnmatchcase(child.name.casefold(),pattern.casefold()) or pattern.casefold() in child.name.casefold()
-                for pattern in selectors)]
+                fnmatch.fnmatchcase(name,pattern.casefold()) or pattern.casefold() in name
+                for pattern in selectors for name in lineage(child))]
             if not chosen:raise ValueError('No mesh matches asset_nodes for '+data['name'])
             pivot=Matrix.Translation(-Vector(data.get('asset_pivot',(0,0,0))))
             for child in chosen:

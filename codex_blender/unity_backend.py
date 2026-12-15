@@ -1,6 +1,7 @@
 """Build and render Unity scenes through a fixed Editor bridge and validated JSON."""
 import hashlib
 import json
+import math
 import struct
 from pathlib import Path
 import time
@@ -28,7 +29,9 @@ def install(project=None):
     project = Path(project or project_directory()).resolve()
     source = Path(__file__).parent / 'resources/unity'
     installed = []
-    for path in source.rglob('*.cs'):
+    for path in source.rglob('*'):
+        if path.suffix not in {'.cs', '.shader'}:
+            continue
         target = project / 'Assets/FrameStudio' / path.relative_to(source)
         if target.exists() and target.read_bytes() == path.read_bytes():
             continue
@@ -43,18 +46,26 @@ def install(project=None):
 
 
 def compile_packet(scene, root):
+    from . import mixamo
+    catalog_clips = None
     value = scene.model_dump(mode='json') if hasattr(scene, 'model_dump') else scene
     root = Path(root).resolve()
     shots = value.get('shots') or [{**value, 'title': value['title'], 'start': 0, 'end': value['duration'],
                                    'ambient': .5, 'lights': [], 'node_tracks': []}]
     result = []
+    from .asset_manager import AssetManager
+    from .unity_assets import rebaked_replacement
+    try:
+        registry = AssetManager(root).read()['assets']
+    except (OSError, ValueError):
+        registry = []
     for shot in shots:
         duration = shot['end'] - shot['start']
         if shot.get('ground'):
             raise ValueError('Unity scenes need an existing floor asset; disable generated ground')
         if shot.get('rigs'):
             raise ValueError('Bake prepared rig recipes as reusable GLBs before Unity scene construction')
-        objects = []
+        objects, documents = [], {}
         for original in shot['objects']:
             item = dict(original)
             if item['kind'] not in {'model', 'empty', 'text'}:
@@ -62,6 +73,9 @@ def compile_packet(scene, root):
             if item.get('repeat'):
                 raise ValueError('Expand placement repetitions before building a Unity scene')
             if item['kind'] == 'model':
+                replacement = rebaked_replacement(item['asset'], root, registry)
+                if replacement:
+                    item['replaced_asset'], item['asset'] = item['asset'], replacement
                 source = config.asset_path(item['asset'], root)
                 config.validate_glb(source)
                 if item.get('asset_nodes') or any(item.get('asset_pivot', [])):
@@ -71,6 +85,7 @@ def compile_packet(scene, root):
                 item['assembly_metadata'] = json.loads(sidecar.read_text(encoding='utf-8')) if sidecar.exists() else {}
                 raw = source.read_bytes()
                 document = json.loads(raw[20:20 + struct.unpack_from('<I', raw, 12)[0]])
+                documents[item['name']] = document
                 from .unity_assets import validate_node_metadata
                 validate_node_metadata(document, item['assembly_metadata'])
                 roots = document.get('scenes', [{}])[document.get('scene', 0)].get('nodes', [])
@@ -79,18 +94,26 @@ def compile_packet(scene, root):
             objects.append(item)
         lookup = {item['name']: item for item in objects}
         clip_uses=[dict(use) for use in shot.get('animation_clips',[])]
+        planned_count = len(clip_uses)
+        if shot.get('reaches'):
+            validate_reaches(shot['reaches'], lookup, clip_uses, duration)
+        if clip_uses or any(item.get('assembly_metadata', {}).get('rig_geometry') for item in objects):
+            if catalog_clips is None:
+                catalog_clips = mixamo.catalog()['clips']
+            clip_uses.extend(mixamo.idle_uses(shot, objects, duration, catalog_clips))
         if clip_uses:
-            from .mixamo import validate_uses
-            available=validate_uses(clip_uses,objects,duration)
-            for use in clip_uses:
+            available=mixamo.validate_uses(clip_uses,objects,duration,known=catalog_clips)
+            for index, use in enumerate(clip_uses):
                 clip=available[use['clip']]
                 use['asset_path'],use['clip_name']=clip['asset_path'],clip['clip_name']
                 if use.get('match_travel'):
                     use['travel_speed']=round(travel_speed(lookup[use['object']],use['start'],use['end']),4)
-                if any(track['object']==use['object'] and track['node'] in use.get('humanoid_bones',{}).values()
-                       for track in shot.get('node_tracks',[])):
+                if index < planned_count and any(
+                        track['object'] == use['object'] and track.get('rig') in (None, use.get('rig'))
+                        and track['node'] in use.get('humanoid_bones', {}).values()
+                        for track in shot.get('node_tracks', [])):
                     raise ValueError('Một xương không được điều khiển đồng thời bởi clip và node track')
-        seen = set()
+        seen, tracks, warnings = set(), [], list(shot.get('compile_warnings', []))
         for track in shot.get('node_tracks', []):
             owner = lookup.get(track['object'])
             if not owner or owner['kind'] != 'model':
@@ -106,16 +129,90 @@ def compile_packet(scene, root):
             times = [key['time'] for key in track['keyframes']]
             if len(set(times)) != len(times) or any(at > duration for at in times):
                 raise ValueError('Unity node keyframes must fit their shot with unique times')
-        if shot.get('reaches'):
-            validate_reaches(shot['reaches'], lookup, clip_uses, duration)
+            exported = metadata.get('node_aliases', {}).get(track['node'], track['node'])
+            if not track.get('rig') and track['object'] in documents and misaligned_spin(
+                    documents[track['object']], exported, track):
+                # Simplest correct result: the part rides along with its object without spinning.
+                warnings.append(f"Dropped spin of {track['object']}/{track['node']}: axis is not the part's own axle")
+                continue
+            tracks.append(track)
         extra = {'review_times': action_review_times(shot, duration)} if shot.get('direction') else {}
-        result.append({**shot, **extra, 'duration': duration, 'objects': objects, 'animation_clips':clip_uses,
+        if warnings:
+            extra['compile_warnings'] = warnings
+        result.append({**shot, **extra, 'node_tracks': tracks, 'duration': duration, 'objects': objects,
+                       'animation_clips':clip_uses,
                        'start_frame': round(shot['start'] * value['fps']),
                        'frame_count': round(shot['end'] * value['fps']) - round(shot['start'] * value['fps'])})
     return {'version': 1, 'renderer': 'unity', 'coordinate_system': 'Blender Z-up meters, front -Y',
             'font': value.get('font'),
             'width': value['width'], 'height': value['height'], 'fps': value['fps'],
             'duration': value['duration'], 'frames_total': max(1, round(value['duration'] * value['fps'])), 'shots': result}
+
+
+def _node_matrix(node):
+    """4x4 row-major local matrix of a glTF node (TRS or matrix)."""
+    if 'matrix' in node:
+        m = node['matrix']
+        return [[m[c*4+r] for c in range(4)] for r in range(4)]
+    x, y, z, w = node.get('rotation', [0, 0, 0, 1])
+    sx, sy, sz = node.get('scale', [1, 1, 1])
+    tx, ty, tz = node.get('translation', [0, 0, 0])
+    r = [[1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w)],
+         [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w)],
+         [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]]
+    return [[r[0][0]*sx, r[0][1]*sy, r[0][2]*sz, tx], [r[1][0]*sx, r[1][1]*sy, r[1][2]*sz, ty],
+            [r[2][0]*sx, r[2][1]*sy, r[2][2]*sz, tz], [0, 0, 0, 1]]
+
+
+def _node_local_extents(document, index):
+    """Size of a node's geometry measured in that node's own axes (its rest rotation excluded)."""
+    nodes, meshes, accessors = document.get('nodes', []), document.get('meshes', []), document.get('accessors', [])
+    low, high = [math.inf]*3, [-math.inf]*3
+    stack = [(index, [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])]
+    while stack:
+        current, matrix = stack.pop()
+        node = nodes[current]
+        for primitive in meshes[node['mesh']].get('primitives', []) if 'mesh' in node else []:
+            accessor = accessors[primitive['attributes']['POSITION']]
+            lo, hi = accessor.get('min'), accessor.get('max')
+            if not lo or not hi:
+                continue
+            for corner in ((a, b, c) for a in (lo[0], hi[0]) for b in (lo[1], hi[1]) for c in (lo[2], hi[2])):
+                point = [sum(matrix[r][k]*corner[k] for k in range(3)) + matrix[r][3] for r in range(3)]
+                low = [min(a, b) for a, b in zip(low, point)]
+                high = [max(a, b) for a, b in zip(high, point)]
+        for child in node.get('children', []):
+            local = _node_matrix(nodes[child])
+            stack.append((child, [[sum(matrix[r][k]*local[k][c] for k in range(4)) for c in range(4)] for r in range(4)]))
+    return None if low[0] == math.inf else [b-a for a, b in zip(low, high)]
+
+
+# Blender Euler axis -> the node-local glTF axis FrameStudioTimeline.Rotation spins about.
+SPIN_LOCAL_AXIS = {0: 0, 1: 2, 2: 1}
+
+
+def misaligned_spin(document, exported_name, track):
+    """True when a continuous spin (>360 deg) does not turn a disc-like part about its own thin axis.
+
+    Unity applies node rotations in the part's local axes after its rest rotation, so a wheel
+    authored as a rotated cylinder spun about the assembly's axle axis wobbles instead of rolling.
+    Parts that are not disc-like, or that cannot be measured, are left alone.
+    """
+    keys = [key['rotation'] for key in track.get('keyframes', []) if key.get('rotation') is not None]
+    if len(keys) < 2:
+        return False
+    ranges = [max(k[i] for k in keys) - min(k[i] for k in keys) for i in range(3)]
+    spinning = [i for i, value in enumerate(ranges) if value > 360]
+    if len(spinning) != 1:
+        return False
+    index = next((i for i, node in enumerate(document.get('nodes', [])) if node.get('name') == exported_name), None)
+    extents = _node_local_extents(document, index) if index is not None else None
+    if not extents:
+        return False
+    order = sorted(range(3), key=lambda i: extents[i])
+    if extents[order[0]] > .6 * extents[order[1]]:
+        return False  # Not disc-like: the spin axis cannot be judged from the shape.
+    return SPIN_LOCAL_AXIS[spinning[0]] != order[0]
 
 
 STANDARD_REVIEW_FRACTIONS = (0, .25, .5, .75, .99)
@@ -182,9 +279,28 @@ def validate_reaches(reaches, lookup, clip_uses, duration):
             raise ValueError('Bàn tay đang cầm đạo cụ (grip) không thể reach cùng lúc')
 
 
+def _node_extremes(track):
+    """Find reversals and hold boundaries independently on sparse delta channels."""
+    keys = sorted(track['keyframes'], key=lambda key: key['time'])
+    for channel in ('location', 'rotation', 'scale', 'opacity'):
+        samples = [key for key in keys if key.get(channel) is not None]
+        for a, b, c in zip(samples, samples[1:], samples[2:]):
+            values = [key[channel] for key in (a, b, c)]
+            axes = [values] if channel == 'opacity' else zip(*values)
+            if any(x != y and (y-x)*(z-y) <= 0 for x, y, z in axes):
+                yield b['time']
+
+
 def action_review_times(shot, duration, limit=3):
-    """Contact/peak moments the fixed review fractions can miss: binding start, middle and end."""
+    """Prioritize exact contacts and node extremes over approximate action windows."""
+    if limit <= 0:
+        return []
     standard = [duration*f for f in STANDARD_REVIEW_FRACTIONS]
+    reaches = shot.get('reaches') or []
+    precise = [reach['contact'] for reach in reaches]
+    for track in shot.get('node_tracks', []):
+        precise.extend(_node_extremes(track))
+    precise.extend(reach['release'] for reach in reaches)
     candidates = []
     for binding in shot.get('bindings', []):
         start, end = binding['start'], min(binding['end'], duration)
@@ -200,9 +316,12 @@ def action_review_times(shot, duration, limit=3):
                 candidates += [(a['time']+b['time'])/2, b['time'], a['time']]
     chosen = []
     spacing = max(.25, duration*.06)
-    for time in candidates:
+    # A nearby fixed sample can miss a short touch completely. Preserve the
+    # wider spacing for estimated windows and keep the same total image budget.
+    for index, time in enumerate(precise + candidates):
         time = round(min(max(time, 0), duration*.99), 3)
-        if all(abs(time-t) >= spacing for t in [*standard, *chosen]):
+        gap = min(1/30, duration*.01) if index < len(precise) else spacing
+        if all(abs(time-t) >= gap for t in [*standard, *chosen]):
             chosen.append(time)
         if len(chosen) == limit:
             break

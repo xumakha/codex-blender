@@ -1,6 +1,6 @@
 {
   "id": "scientific-visualization",
-  "version": 1,
+  "version": 2,
   "description": "Legible comparisons, cutaways, forces and directional flow",
   "references": [
     "validation.md"

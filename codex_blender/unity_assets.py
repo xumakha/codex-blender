@@ -1,6 +1,7 @@
 """Bake existing component recipes once as reusable rigged GLBs for Unity."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +14,94 @@ from .jobs import write_json
 
 class UnityNodeMetadataError(ValueError):
     pass
+
+
+def probe_axis(delta):
+    """Resolve q/-q ambiguity using the known positive 10-degree calibration step."""
+    w, x, y, z = delta
+    length = math.hypot(x, y, z)
+    if not math.isclose(math.hypot(w, length), 1, abs_tol=.001) or not math.isclose(
+            2 * math.atan2(length, abs(w)), math.radians(10), abs_tol=.001):
+        raise ValueError('Expected a 10-degree joint calibration probe')
+    return [component / math.copysign(length, w) for component in (x, y, z)]
+
+
+def validate_joint_axes(axes):
+    """The three exported probe rotations must form a right-handed unit basis."""
+    for name, basis in axes.items():
+        if len(basis) != 3 or any(len(axis) != 3 for axis in basis):
+            raise ValueError(f'Invalid calibration shape for {name}')
+        x, y, z = basis
+        cross = [x[1]*y[2]-x[2]*y[1], x[2]*y[0]-x[0]*y[2], x[0]*y[1]-x[1]*y[0]]
+        if not (all(abs(math.hypot(*axis)-1) < .001 for axis in basis)
+                and abs(sum(a*b for a, b in zip(x, y))) < .001
+                and math.dist(cross, z) < .001):
+            raise ValueError(f'Invalid joint calibration for {name}')
+
+
+def rebaked_replacement(asset, root, registry):
+    """Return the superseding re-bake of ``asset`` when it is the same assembly.
+
+    A re-bake that only corrects data such as joint calibration keeps the recipe, nodes,
+    rigs and node aliases. Saved scenes then use the corrected file; any structural change
+    keeps the original path so saved layouts and approvals stay valid.
+    """
+    by_source = {entry['source_file']: entry for entry in registry}
+    by_id = {entry['asset_id']: entry for entry in registry}
+    entry = by_source.get(asset)
+    replacement = by_id.get(entry.get('superseded_by')) if entry else None
+    if not replacement or replacement['source_file'] == asset:
+        return None
+    try:
+        old, new = config.asset_path(asset, root), config.asset_path(replacement['source_file'], root)
+        read = lambda path, name: json.loads(path.with_name(name).read_text(encoding='utf-8'))
+        old_meta, new_meta = read(old, 'assembly.unity.json'), read(new, 'assembly.unity.json')
+        if read(old, 'assembly.json') != read(new, 'assembly.json'):
+            return None
+        validate_joint_axes(new_meta.get('bone_axes', {}))
+    except (OSError, ValueError, KeyError):
+        return None
+    if any(old_meta.get(key) != new_meta.get(key) for key in ('nodes', 'rigs', 'node_aliases')):
+        return None
+    return replacement['source_file']
+
+
+def validate_export_attributes(document):
+    """Check the actual exported streams. Solid materials need no UV layer."""
+    accessors = document.get('accessors', [])
+
+    def texture_sets(block):
+        for key, value in block.items():
+            if isinstance(value, dict):
+                if key.endswith('Texture') and 'index' in value:
+                    transform = value.get('extensions', {}).get('KHR_texture_transform', {})
+                    yield transform.get('texCoord', value.get('texCoord', 0))
+                else:
+                    yield from texture_sets(value)
+
+    for mesh in document['meshes']:
+        for index, primitive in enumerate(mesh.get('primitives', [])):
+            label = f"{mesh.get('name', 'mesh')} primitive {index}"
+            attributes = primitive.get('attributes', {})
+            required = {'POSITION': 'VEC3'}
+            if primitive.get('mode', 4) in (4, 5, 6):
+                required['NORMAL'] = 'VEC3'
+            if 'material' in primitive:
+                material = primitive['material']
+                if type(material) is not int or not 0 <= material < len(document.get('materials', [])):
+                    raise ValueError(f'{label}: invalid material')
+                for uv in texture_sets(document['materials'][material]):
+                    required[f'TEXCOORD_{uv}'] = 'VEC2'
+            count = None
+            for key, kind in required.items():
+                ref = attributes.get(key, -1)
+                if type(ref) is not int or not 0 <= ref < len(accessors):
+                    raise ValueError(f'{label}: missing {key}')
+                stream = accessors[ref]
+                if count is None:
+                    count = stream.get('count')
+                if type(count) is not int or count <= 0 or stream.get('count') != count or stream.get('type') != kind:
+                    raise ValueError(f'{label}: invalid {key} stream')
 
 
 def validate_node_metadata(document, metadata):
@@ -123,6 +212,9 @@ def register_reviewed(root, asset, preview):
     recipe_path = path.with_name('assembly.json')
     recipe = json.loads(recipe_path.read_text(encoding='utf-8'))
     config.validate_glb(path)
+    document = _read_document(path)
+    validate_export_attributes(document)
+    validate_node_metadata(document, metadata)
     sources = sorted({obj['asset'] for obj in recipe['objects'] if obj.get('asset')})
     for source in sources:
         config.asset_path(source, root)
@@ -131,6 +223,8 @@ def register_reviewed(root, asset, preview):
     asset_id = 'unity-prepared-' + path.parent.name
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     existing = next((entry for entry in manager.read()['assets'] if entry['asset_id']==asset_id),None)
+    if existing and existing.get('superseded_by'):
+        return existing  # Replaying a saved scene must not unarchive or rewrite its source.
     if (existing and existing['source_file']==asset and complete_png(thumbnail)
             and existing.get('validated_glb_sha256') in {None,digest}):
         if not existing.get('validated_glb_sha256'):
@@ -174,8 +268,11 @@ def register_scene_assets(packet, root, output, mode):
 
 
 def prepare(requirements, root, work):
+    from .asset_manager import AssetManager
     root, work = Path(root).resolve(), Path(work)
     work.mkdir(parents=True, exist_ok=True)
+    manager = AssetManager(root)
+    registry = {a['asset_id']: a for a in manager.read()['assets']}
     items, result = [], {}
     for requirement in requirements:
         value = requirement.model_dump(mode='json') if hasattr(requirement, 'model_dump') else requirement
@@ -185,6 +282,14 @@ def prepare(requirements, root, work):
             'sources': [(name, hashlib.sha256(config.asset_path(name, root).read_bytes()).hexdigest())
                         for name in sources]}, sort_keys=True).encode()).hexdigest()[:24]
         path = root / 'generated/unity-prepared' / digest / 'assembly.glb'
+        # Only new recipe lookups follow a reviewed replacement. Explicit saved
+        # scene paths still resolve to their original GLB and calibration.
+        old = registry.get('unity-prepared-' + digest, {})
+        replacement = registry.get(old.get('superseded_by'))
+        if replacement and replacement.get('category') == 'Assembly':
+            candidate = manager.path(replacement['source_file'])
+            if candidate.is_file() and candidate.with_suffix('.unity.json').is_file():
+                path = candidate
         result[value['id']] = {'id': value['id'], 'name': value['label'],
                                'asset': path.relative_to(root).as_posix(), 'path': path}
         if path.is_file() and path.with_suffix('.unity.json').is_file():

@@ -39,7 +39,7 @@ def _enhance(catalog,root,work,*,enabled=False,checkpoint=None):
     if not enabled:return catalog
     options=gemini.settings()
     if not options['enabled'] or not gemini.key():return catalog
-    from .unity_assets import _run_bakes,_read_document,validate_node_metadata
+    from .unity_assets import _run_bakes,_read_document,validate_node_metadata,validate_export_attributes
     root,work=Path(root).resolve(),Path(work);work.mkdir(parents=True,exist_ok=True)
     result={key:dict(value) for key,value in catalog.items()};report=[]
     for identity,item in result.items():
@@ -76,7 +76,9 @@ def _enhance(catalog,root,work,*,enabled=False,checkpoint=None):
                     'metadata':str(source.with_suffix('.unity.json')),'recipe':str(source.with_name('assembly.json'))},folder)
             config.validate_glb(target)
             metadata=json.loads(target.with_suffix('.unity.json').read_text(encoding='utf-8'))
-            validate_node_metadata(_read_document(target),metadata)
+            document=_read_document(target)
+            validate_export_attributes(document)
+            validate_node_metadata(document,metadata)
             recipe=json.loads(target.with_name('assembly.json').read_text(encoding='utf-8'))
             for obj in recipe['objects']:
                 if obj.get('asset'):config.validate_glb(config.asset_path(obj['asset'],root))

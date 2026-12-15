@@ -78,16 +78,18 @@ def catalog_batches(models, task, *, budget=None):
 
 def select_models(models,query,limit=64):
     """Rank the entire registry, retain basic parts and all recipe dependencies."""
+    # Keep archived paths available as explicit dependencies of retained recipes.
+    current = [model for model in models if not model.get('superseded_by')]
     tokens=words(query)
     def score(model):
         return (4*len(tokens & words(model.get('name','')+' '+model['path']))
                 +len(tokens & words(str(model.get('tags',[]))+' '+model.get('description',''))))
     # Ties between a complete asset and its similarly named parts go to the
     # finished asset. Keep relevance first so unrelated assemblies cannot win.
-    ranked=sorted(models,key=lambda m:(-score(m),not bool(m.get('prepared_assembly')),
+    ranked=sorted(current,key=lambda m:(-score(m),not bool(m.get('prepared_assembly')),
                                       bool(m.get('internal')),m['path']))
     selected={m['path']:m for m in ranked[:limit]}
-    for model in models:
+    for model in current:
         path=model['path'].casefold()
         if ('core-' in path or '/primitives-' in path or path.startswith('primitives-')):
             selected[model['path']]=model

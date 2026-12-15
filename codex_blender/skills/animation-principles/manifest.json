@@ -1,6 +1,6 @@
 {
   "id": "animation-principles",
-  "version": 2,
+  "version": 3,
   "description": "Intentional timing, key poses, arcs, easing and readable action",
   "references": [
     "validation.md"

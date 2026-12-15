@@ -104,6 +104,18 @@ def context_for(pid, draft, root, task, stage, schema, planner, folder):
             scene = int(number)-1
     selected = [use for use in plan.selections if phase in use.phases
                 and (scene is None or not use.scenes or scene in use.scenes)]
+    # Direction is shared across Unity briefs, even when semantic selection
+    # spends its budget on specialized knowledge. Keep optional scene filters.
+    if draft.renderer == 'unity':
+        composition = ['scene-composition', 'environment-design', 'camera-direction', 'lighting-mood']
+        performance = ['character-animation', 'unity-humanoid-animation']
+        core = {'story': composition + ['character-animation'], 'object': ['object-design'],
+                'layout': composition + performance, 'review': composition + performance,
+                'motion': performance}[phase]
+        by_name = {use.skill: use for use in selected}
+        selected = [by_name.get(name) or SkillUse(skill=name, phases=[phase],
+                    reason='Shared Unity direction for this phase') for name in core] + [
+                    use for use in selected if use.skill not in core]
     parts, ledger, omitted, size = [], [], [], 0
     # Prioritize complete core documents before optional references. A broad
     # story may validly select many skills; a token budget must not fail it.
