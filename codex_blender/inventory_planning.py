@@ -226,12 +226,17 @@ def _well_formed(row):
 
 
 def _hangs_on(old, fixed):
-    """A fix whose objects are parented to old components it does not restate is a delta."""
+    """A fix that parents objects to, or keeps required links on, old components it does not
+    restate is a delta: it expects those components to stay."""
     if not (_well_formed(old) and _well_formed(fixed)):
         return False  # a malformed saved row is never a base to merge into
     old_names = {obj['name'] for obj in old.get('objects', [])}
     names = {obj['name'] for obj in fixed.get('objects', [])}
-    return any(obj.get('parent') in old_names - names for obj in fixed.get('objects', []))
+    omitted = old_names - names
+    if any(obj.get('parent') in omitted for obj in fixed.get('objects', [])):
+        return True
+    return any(isinstance(link, dict) and (link.get('child') in omitted or link.get('parent') in omitted)
+               for link in fixed.get('required_links') or [])
 
 
 def _merge_delta(old, fixed):

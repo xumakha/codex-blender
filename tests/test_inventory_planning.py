@@ -223,6 +223,38 @@ class InventoryPlanningTests(unittest.TestCase):
         self.assertEqual({obj.name for obj in girl_row.objects},
                          {'inventor', 'legs', 'torso', 'arms', 'head', 'eye_L', 'eye_R'})
 
+    def test_count_repair_keeping_links_on_omitted_parts_is_merged_as_a_delta(self):
+        # Ship-lock regression: one tree group (2 trees) needed 6. The fix restated the root,
+        # added two groups and kept trunk -> tree, but omitted the unchanged trunk itself.
+        trees = {'id': 'trees', 'label': 'Trees', 'source': 'telescope', 'role': 'setting', 'count': 6,
+                 'reason': 'Shared trunks.', 'objects': [
+                     {'name': 'tree', 'kind': 'empty', 'repeat': {'count': 2, 'offset': [3, 0, 0]}},
+                     {'name': 'trunk', 'kind': 'model', 'asset': 'core-cube.glb', 'parent': 'tree',
+                      'location': [0, 0, .8]}],
+                 'required_links': [{'child': 'trunk', 'parent': 'tree'}]}
+        added = [{'name': 'tree', 'kind': 'empty', 'repeat': {'count': 2, 'offset': [3, 0, 0]}}]
+        for group in ('east', 'west'):
+            added += [{'name': group, 'kind': 'empty', 'location': [0, 9 if group == 'east' else -9, 0],
+                       'repeat': {'count': 2, 'offset': [3, 0, 0]}},
+                      {'name': group + '_trunk', 'kind': 'model', 'asset': 'core-cube.glb', 'parent': group,
+                       'location': [0, 0, .8]}]
+
+        def respond(stage, model, task):
+            if stage == 'assets':
+                return {'requirements': [self.good, trees], 'constraints': []}
+            if stage == 'assets-audit':
+                return self.empty_audit()
+            target = task['invalid_requirements'][0]
+            fixed = {**trees, 'objects': copy.deepcopy(added), 'required_links': trees['required_links'] + [
+                {'child': g + '_trunk', 'parent': g} for g in ('east', 'west')]}
+            return {'fixes': [{'token': target['token'], 'requirement': fixed, 'constraint': ''}]}
+
+        result = self.prepare(FakePlanner(respond))
+        row = next(r for r in result.requirements if r.id == 'trees')
+        self.assertEqual({o.name: o.parent for o in row.objects},
+                         {'tree': None, 'trunk': 'tree', 'east': None, 'east_trunk': 'east',
+                          'west': None, 'west_trunk': 'west'})
+
     def test_repair_may_reparent_the_child_of_a_broken_required_link(self):
         # Benchmark case 4 (both arms): the door was declared hinged but left unparented; a full
         # fix was refused for changing 'parent', and door-only deltas then had no hinge.

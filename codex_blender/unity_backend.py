@@ -168,7 +168,8 @@ def _node_local_extents(document, index):
     """Size of a node's geometry measured in that node's own axes (its rest rotation excluded)."""
     nodes, meshes, accessors = document.get('nodes', []), document.get('meshes', []), document.get('accessors', [])
     low, high = [math.inf]*3, [-math.inf]*3
-    stack = [(index, [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])]
+    sx, sy, sz = nodes[index].get('scale', [1, 1, 1])  # Own scale counts; Unity spins after scaling.
+    stack = [(index, [[sx, 0, 0, 0], [0, sy, 0, 0], [0, 0, sz, 0], [0, 0, 0, 1]])]
     while stack:
         current, matrix = stack.pop()
         node = nodes[current]
